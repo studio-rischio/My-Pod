@@ -194,6 +194,9 @@ final class MusicLibraryStore {
                 self.libraryRoot = url
             }
         }
+        if let fixture = PlaylistFixture.root {
+            self.libraryRoot = fixture.appendingPathComponent("Music", isDirectory: true)
+        }
         if let stored = defaults.array(forKey: defaultProfile.storageKey(Self.selectionName)) as? [String] {
             self.selectedTrackPaths = Set(stored)
         }
@@ -328,7 +331,7 @@ final class MusicLibraryStore {
         scanState = .scanning
         Task { [weak self] in
             let lib = await LibraryScanner.scan(root: root)
-            guard let self else { return }
+            guard let self, self.libraryRoot == root else { return }
             self.library = lib
             self.scanState = lib.totalTracks == 0 ? .empty(root) : .ready(lib.scannedAt)
             self.pruneSelection(against: lib)
@@ -422,6 +425,13 @@ final class MusicLibraryStore {
         playlistDerivedPaths = resolved
         recomputeEffectiveSelection()
         Log.playlist.info("playlist selection contributes \(resolved.count) library tracks\(unresolved > 0 ? " (\(unresolved) unresolved)" : "")")
+    }
+
+    func track(matchingFilePath path: String) -> LibraryTrack? {
+        // The path indexes are rebuilt when the observable library changes.
+        _ = library
+        guard let canonical = canonicalLibraryPath(for: path) else { return nil }
+        return tracksByPath[canonical]
     }
 
     /// Match one `.m3u` entry to the scanned library, or nil if it names a file
@@ -877,7 +887,7 @@ final class MusicLibraryStore {
         )
         // A file may have been re-encoded or replaced since the last scan.
         estimateCache.removeAll(keepingCapacity: true)
-        selectedTrackPaths.formIntersection(allPaths)
+        if lib.scanIssues.isEmpty { selectedTrackPaths.formIntersection(allPaths) }
         // Re-resolve rather than intersect. A path that failed to match the old
         // library may match this one — a renamed folder, or a drive that came
         // back — and intersection alone would leave it dropped forever.

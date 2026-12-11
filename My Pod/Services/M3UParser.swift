@@ -1,51 +1,61 @@
 import Foundation
 
-/// Read and write M3U/M3U8 playlist files.
-///
-/// Format produced (matches `examples/Chill & Mellow.m3u`):
-///
-///     #EXTM3U
-///     #PLAYLIST:My Playlist
-///     Artist/Album/Track.mp3
-///     ...
-///
-/// Lines starting with `#` are header/comment lines and are skipped on read,
-/// except `#PLAYLIST:` which seeds the playlist name.
-enum M3UParser {
+nonisolated enum M3UParser {
     struct Parsed {
-        var name: String?       // from #PLAYLIST:
+        var name: String?
         var entries: [PlaylistEntry]
     }
 
-    static func parse(_ url: URL) throws -> Parsed {
-        let data = try Data(contentsOf: url)
-        let text = String(decoding: data, as: UTF8.self)
-        var name: String?
-        var entries: [PlaylistEntry] = []
+    static func parse(_ url: URL, relativeTo base: URL? = nil) throws -> Parsed {
+        try parse(Data(contentsOf: url), relativeTo: base)
+    }
 
-        for rawLine in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty { continue }
-            if line.hasPrefix("#") {
-                if let range = line.range(of: "#PLAYLIST:", options: .caseInsensitive),
-                   range.lowerBound == line.startIndex {
-                    name = String(line[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-                }
-                continue
-            }
-            entries.append(PlaylistEntry(path: line))
+    static func parse(_ data: Data, relativeTo base: URL? = nil) throws -> Parsed {
+        guard var text = String(data: data, encoding: .utf8) else {
+            throw PlaylistFileError.message("The playlist is not valid UTF-8.")
         }
-        return Parsed(name: name, entries: entries)
+        if text.first == "\u{FEFF}" { text.removeFirst() }
+        var result = Parsed(name: nil, entries: [])
+        var info: String?
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = String(raw)
+            if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+            if line.uppercased().hasPrefix("#PLAYLIST:") {
+                result.name = String(line.dropFirst(10)).trimmingCharacters(in: .whitespaces)
+            } else if line.uppercased().hasPrefix("#EXTINF:") {
+                info = String(line.dropFirst(8))
+            } else if !line.hasPrefix("#") {
+                var path = line
+                if let base, !path.hasPrefix("/"), !path.contains("://") {
+                    path = base.appendingPathComponent(path).standardizedFileURL.path
+                }
+                result.entries.append(PlaylistEntry(path: path, extendedInfo: info))
+                info = nil
+            }
+        }
+        return result
+    }
+
+    static func encoded(_ playlist: Playlist) throws -> Data {
+        func singleLine(_ text: String) -> String {
+            String(text.map { $0.isNewline ? " " : $0 })
+        }
+        var lines = ["#EXTM3U", "#PLAYLIST:\(singleLine(playlist.name))"]
+        for entry in playlist.entries {
+            guard !entry.path.isEmpty, !entry.path.hasPrefix("#"), !entry.path.contains(where: \.isNewline) else {
+                throw PlaylistFileError.message("An entry has a path that cannot be written to an M3U playlist.")
+            }
+            if let info = entry.extendedInfo {
+                lines.append("#EXTINF:\(singleLine(info))")
+            } else if playlist.fileURL.pathExtension.lowercased() == "m3u8" {
+                lines.append("#EXTINF:-1, \(singleLine(entry.displayTitle))")
+            }
+            lines.append(entry.path)
+        }
+        return Data((lines.joined(separator: "\n") + "\n").utf8)
     }
 
     static func write(_ playlist: Playlist) throws {
-        var lines: [String] = []
-        lines.append("#EXTM3U")
-        lines.append("#PLAYLIST:\(playlist.name)")
-        for entry in playlist.entries {
-            lines.append(entry.path)
-        }
-        let text = lines.joined(separator: "\n") + "\n"
-        try text.data(using: .utf8)?.write(to: playlist.fileURL, options: [.atomic])
+        try encoded(playlist).write(to: playlist.fileURL, options: .atomic)
     }
 }

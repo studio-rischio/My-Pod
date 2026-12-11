@@ -16,12 +16,8 @@
 # -------------------------
 #   ARCH=x86_64 CONFIG=Release ./build.sh build
 #
-# Homebrew on Apple Silicon ships arm64-only dylibs, so the Intel build links
-# against a staged prefix of x86_64 Homebrew bottles instead — see
-# Scripts/fetch-intel-deps.sh, which this script runs on demand. Everything the
-# xcconfig needs is addressed through BREW_PREFIX, and the staged tree is shaped
-# like a Homebrew prefix, so pointing that one variable elsewhere is the whole
-# of the build-settings change.
+# Release and cross-architecture builds use pinned Sonoma dependencies
+# staged in Vendor. Native Debug builds use the local Homebrew installation.
 #
 # The two architectures get separate derived-data trees so a release can hold
 # both at once; the host build keeps ./build so existing paths still work.
@@ -68,23 +64,23 @@ case "${1:-run}" in
         ;;
 esac
 
-# 1. Stage the cross-compilation libraries, if this isn't a native build.
-#    Cheap and idempotent: it exits immediately once the tree is there.
-if [ "$ARCH" != "$HOST_ARCH" ]; then
-    ./Scripts/fetch-intel-deps.sh
-fi
-
-# 2. Build the vendored libgpod if the static library doesn't cover this arch.
-#    The script does its own prerequisite checks (pkg-config, glib, and the
-#    autotools — the last only when ./configure still needs generating).
-ARCHS="$ARCH" ./Scripts/build-libgpod.sh
-
-# 3. Build the app. A non-native build swaps BREW_PREFIX for the staged tree and
-#    pins ARCHS, since ONLY_ACTIVE_ARCH would otherwise resolve to the host's.
+# Stage the same family of macOS 14 dependencies used at link and run time.
 BUILD_SETTINGS=()
-if [ "$ARCH" != "$HOST_ARCH" ]; then
-    BUILD_SETTINGS=("BREW_PREFIX=$INTEL_PREFIX" "ARCHS=$ARCH" "ONLY_ACTIVE_ARCH=NO")
+GPOD_DEPS_PREFIX=""
+if [ "$CONFIG" = "Release" ] || [ "$ARCH" != "$HOST_ARCH" ]; then
+    ./Scripts/fetch-sonoma-deps.sh "$ARCH"
+    if [ "$ARCH" = "arm64" ]; then
+        GPOD_DEPS_PREFIX="$PWD/Vendor/arm64-sonoma-deps"
+    else
+        GPOD_DEPS_PREFIX="$INTEL_PREFIX"
+    fi
+    BUILD_SETTINGS=("BREW_PREFIX=$GPOD_DEPS_PREFIX" "GPOD_DEPS_PREFIX=$GPOD_DEPS_PREFIX")
 fi
+if [ "$ARCH" != "$HOST_ARCH" ]; then
+    BUILD_SETTINGS+=("ARCHS=$ARCH" "ONLY_ACTIVE_ARCH=NO")
+fi
+
+ARCHS="$ARCH" GPOD_DEPS_PREFIX="$GPOD_DEPS_PREFIX" ./Scripts/build-libgpod.sh
 
 step "Building $SCHEME ($CONFIG / $ARCH) into $DERIVED ..."
 if command -v xcbeautify >/dev/null 2>&1; then
@@ -110,6 +106,11 @@ fi
 
 if [ ! -d "$APP_PATH" ]; then
     fail "Build succeeded but app not found at: $APP_PATH"
+fi
+
+if [ "$CONFIG" = "Release" ]; then
+    ./Scripts/bundle-app.sh "$APP_PATH"
+    ./Scripts/verify-release.sh "$APP_PATH" "$ARCH"
 fi
 
 ACTUAL_ARCH="$(lipo -archs "$APP_PATH/Contents/MacOS/My Pod" 2>/dev/null || echo unknown)"

@@ -53,19 +53,16 @@ struct SelectionInspectorView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 6)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                PodDetailHeading(title: title, systemImage: detailIcon)
+                Spacer(minLength: 4)
                 if loading {
                     ProgressView().controlSize(.small)
                 } else if !store.highlightedRowIDs.isEmpty {
                     Button("Clear") { store.clearHighlight() }
-                        .buttonStyle(.link)
-                        .font(.caption)
+                        .podCapsuleButton()
+                        .controlSize(.small)
                 }
             }
 
@@ -82,9 +79,9 @@ struct SelectionInspectorView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(maxWidth: 148, maxHeight: 148)
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .clipShape(.rect(cornerRadius: 8))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        RoundedRectangle(cornerRadius: 8)
                             .strokeBorder(.separator, lineWidth: 0.5)
                     }
                     .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
@@ -105,11 +102,20 @@ struct SelectionInspectorView: View {
                 statRows(stats)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .podDetailCard()
         .task(id: reloadKey) { await reload() }
     }
 
     // MARK: - Header
+
+    private var detailIcon: String {
+        guard items.count == 1 else { return "music.note.list" }
+        switch items[0] {
+        case .artist: return "music.mic"
+        case .album: return "opticaldisc"
+        case .track: return "music.note"
+        }
+    }
 
     private var title: String {
         switch items.count {
@@ -164,12 +170,13 @@ struct SelectionInspectorView: View {
 
     @ViewBuilder
     private func artworkActions(_ album: LibraryAlbum) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 Button(artwork == nil ? "Add Album Art…" : "Change Album Art…") {
                     Log.ui.info("user clicked Album Art")
                     showArtSheet = true
                 }
+                .podCapsuleButton()
                 // Saving art through the sheet already queues it, so this is
                 // not "apply what I just did" — it's the case where nothing
                 // changed and the *device* is the thing that's wrong: art that
@@ -191,6 +198,7 @@ struct SelectionInspectorView: View {
                             store: DeviceProfileStore.shared
                         )
                     }
+                    .podCapsuleButton()
                     .help("Use when the cover is right here but missing or wrong on the iPod. Art you save through Album Art is already sent automatically.")
                 }
             }
@@ -227,7 +235,7 @@ struct SelectionInspectorView: View {
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, minHeight: 44)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
         .help("A sync would leave this album without artwork on the iPod.")
     }
 
@@ -320,7 +328,7 @@ struct SelectionInspectorView: View {
             if let onIPod = d.isOnIPod {
                 row("Status", onIPod ? "On the iPod" : "Not on the iPod yet")
             }
-            row("Checked", d.isChecked ? "Yes" : "No")
+            row("Checked", store.isSelected(d.track) ? "Yes" : "No")
 
             Divider().padding(.vertical, 2)
 
@@ -362,7 +370,9 @@ struct SelectionInspectorView: View {
             }
 
             Divider().padding(.vertical, 2)
-            row("Checked for sync", "\(s.checked) of \(s.tracks)")
+            let selected = store.effectiveSelectedPaths
+            let checked = s.trackPaths.lazy.filter { selected.contains($0) }.count
+            row("Checked for sync", "\(checked) of \(s.tracks)")
             if let onIPod = s.onIPod {
                 row("On the iPod", "\(onIPod) of \(s.tracks)")
             }
@@ -425,14 +435,13 @@ struct SelectionInspectorView: View {
         extraAlbums = 0
 
         let conversion = store.conversion
-        let checked = store.selectedTrackPaths
         let iPodKeys = store.deviceSnapshot.map { Set($0.bytesByTrackKey.keys) }
         let current = items
 
         // One track: the detailed view, plus its album's cover.
         if current.count == 1, case let .track(track) = current[0] {
             detail = await SelectionInspector.detail(
-                for: track, checkedPaths: checked, iPodKeys: iPodKeys, conversion: conversion
+                for: track, iPodKeys: iPodKeys, conversion: conversion
             )
             artwork = await SelectionInspector.artwork(
                 albumDirectory: track.url.deletingLastPathComponent(),
@@ -486,7 +495,6 @@ struct SelectionInspectorView: View {
             tracks: tracks,
             artists: artistNames.count,
             albums: albumIDs.count,
-            checkedPaths: checked,
             iPodKeys: iPodKeys,
             conversion: conversion
         )

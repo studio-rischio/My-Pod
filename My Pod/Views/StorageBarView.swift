@@ -29,14 +29,37 @@ struct StorageBarView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            bar
-            legend
+        HStack(spacing: 20) {
+            VStack(alignment: .leading, spacing: 8) {
+                storageHeading
+                bar
+                legend
+            }
+
+            Button(action: onSync) {
+                Label(syncTitle, systemImage: "arrow.triangle.2.circlepath")
+            }
+            .podCapsuleButton(prominent: true)
+            .controlSize(.large)
+            .disabled(!canSync)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 12)
         .background(.regularMaterial)
         .overlay(alignment: .top) { Divider() }
+    }
+
+    private var storageHeading: some View {
+        HStack {
+            Text("Storage").fontWeight(.medium)
+            Spacer()
+            if breakdown.capacity > 0 {
+                Text("\(format(breakdown.capacity)) total")
+                    .foregroundStyle(.secondary)
+                    .help("Capacity of the mounted volume. On an iPod whose drive has been replaced, the model's stock size appears in the device summary.")
+            }
+        }
+        .font(.caption)
     }
 
     // MARK: - Bar
@@ -92,10 +115,10 @@ struct StorageBarView: View {
                         .frame(width: 3)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .clipShape(.capsule)
             .overlay {
                 if isOver {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    Capsule()
                         .strokeBorder(Color.red, lineWidth: 1.5)
                 }
             }
@@ -139,20 +162,6 @@ struct StorageBarView: View {
                 )
             }
 
-            Spacer()
-
-            if breakdown.capacity > 0 {
-                Text("\(format(breakdown.capacity)) total")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .help("Capacity of the mounted volume. On an iPod whose drive has been replaced this is larger than the model's stock size — see the General tab.")
-            }
-            Button(action: onSync) {
-                Label(syncTitle, systemImage: "arrow.triangle.2.circlepath")
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.regular)
-            .disabled(!canSync)
         }
     }
 

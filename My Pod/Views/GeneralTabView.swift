@@ -6,11 +6,18 @@ struct GeneralTabView: View {
     @Bindable var playlistStore: PlaylistStore
     @State private var showResetConfirm = false
     @State private var showQualitySheet = false
-    @State private var showModeSheet = false
-    @State private var proposedManual = false
-    @State private var strandedCount = 0
+    @State private var modeChange: ModeChange?
     @State private var profiles = DeviceProfileStore.shared
     @State private var artworkResendQueued = false
+    @State private var showMusicFileAudit = false
+
+    private struct ModeChange: Identifiable {
+        let id = UUID()
+        let profileKey: UUID
+        let deviceName: String
+        let manageManually: Bool
+        let strandedTrackCount: Int
+    }
 
     var body: some View {
         ScrollView {
@@ -19,16 +26,23 @@ struct GeneralTabView: View {
                 // outside the connected/disconnected branch: choosing folders
                 // is the first thing a new user does, and requiring an iPod to
                 // be plugged in before the app will let them do it is backwards.
-                deviceSection(controller.deviceInfo)
-
-                librarySection
+                HStack(alignment: .top, spacing: 16) {
+                    deviceSection(controller.deviceInfo)
+                        .frame(width: 264)
+                    librarySection
+                }
 
                 if controller.deviceInfo != nil {
                     dangerZone
                 }
             }
-            .padding(20)
+            .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .sheet(isPresented: $showMusicFileAudit) {
+            if let mount = controller.watcher.connectedIPod {
+                IPodMusicFileAuditSheet(mount: mount, watcher: controller.watcher)
+            }
         }
     }
 
@@ -46,17 +60,22 @@ struct GeneralTabView: View {
     /// already saying "No iPod connected" loudly enough that this doesn't need
     /// to as well.
     private func deviceSection(_ info: DeviceInfo?) -> some View {
-        GroupBox("Device") {
-            VStack(alignment: .leading, spacing: 8) {
-                infoRow("UUID", info?.uuid ?? placeholder)
-                    .textSelection(.enabled)
-                    .help("The iPod's FireWire GUID. My Pod uses it to recognise this device and remember its settings.")
-                infoRow("Volume", info?.mountpoint.path ?? placeholder)
-                    .textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 12) {
+            PodDetailHeading(title: "Device", systemImage: "internaldrive")
+            Divider()
+            infoRow("UUID", info?.uuid ?? placeholder)
+                .textSelection(.enabled)
+                .help("The iPod's FireWire GUID. My Pod uses it to recognise this device and remember its settings.")
+            infoRow("Volume", info?.mountpoint.path ?? placeholder)
+                .textSelection(.enabled)
+            if controller.watcher.connectedIPod != nil {
+                Button("Check Synced Files…", systemImage: "doc.text.magnifyingglass") {
+                    showMusicFileAudit = true
+                }
+                .podCapsuleButton()
             }
-            .padding(.vertical, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .podDetailCard()
     }
 
     /// An em dash rather than "Not connected" in every row: the header says that
@@ -94,16 +113,18 @@ struct GeneralTabView: View {
             }
             Spacer(minLength: 0)
         }
-        .sheet(isPresented: $showModeSheet) {
+        .sheet(item: $modeChange) { change in
             ModeChangeSheet(
-                target: proposedManual,
-                deviceName: profiles.active.displayName,
-                strandedCount: strandedCount,
+                target: change.manageManually,
+                deviceName: change.deviceName,
+                strandedCount: change.strandedTrackCount,
                 onConfirm: {
-                    profiles.setManageManually(proposedManual, for: profiles.active.key)
-                    showModeSheet = false
+                    if profiles.active.key == change.profileKey {
+                        profiles.setManageManually(change.manageManually, for: change.profileKey)
+                    }
+                    modeChange = nil
                 },
-                onCancel: { showModeSheet = false }
+                onCancel: { modeChange = nil }
             )
         }
     }
@@ -115,12 +136,16 @@ struct GeneralTabView: View {
         Binding(
             get: { profiles.active.manageManually },
             set: { wanted in
-                guard wanted != profiles.active.manageManually else { return }
-                proposedManual = wanted
+                let profile = profiles.active
+                guard wanted != profile.manageManually else { return }
                 // Only the destructive direction needs a count, and it has to be
                 // taken now, while the selection still means something.
-                strandedCount = wanted ? 0 : strandedTrackCount()
-                showModeSheet = true
+                modeChange = ModeChange(
+                    profileKey: profile.key,
+                    deviceName: profile.displayName,
+                    manageManually: wanted,
+                    strandedTrackCount: wanted ? 0 : strandedTrackCount()
+                )
             }
         )
     }
@@ -197,61 +222,60 @@ struct GeneralTabView: View {
     // MARK: - Library
 
     private var librarySection: some View {
-        GroupBox("Library") {
-            VStack(alignment: .leading, spacing: 12) {
-                pathRow(
-                    label: "Music",
-                    path: libraryStore.libraryRoot?.path,
-                    placeholder: "No folder chosen",
-                    help: "A Plex-structured folder: Library/Artist/Album/Track."
-                ) {
-                    if let url = FolderPicker.chooseLibraryRoot() {
-                        libraryStore.chooseRoot(url)
-                    }
+        VStack(alignment: .leading, spacing: 12) {
+            PodDetailHeading(title: "Library", systemImage: "folder")
+            Divider()
+            pathRow(
+                label: "Music",
+                path: libraryStore.libraryRoot?.path,
+                placeholder: "No folder chosen",
+                help: "A Plex-structured folder: Library/Artist/Album/Track."
+            ) {
+                if let url = FolderPicker.chooseLibraryRoot() {
+                    libraryStore.chooseRoot(url)
                 }
-
-                pathRow(
-                    label: "Playlists",
-                    path: playlistStore.directory.path,
-                    placeholder: "",
-                    help: "The folder My Pod reads .m3u playlists from."
-                ) {
-                    if let url = FolderPicker.choosePlaylistFolder() {
-                        playlistStore.chooseDirectory(url)
-                    }
-                }
-
-                if controller.deviceInfo != nil {
-                    Divider()
-                    managementRow
-                }
-
-                if controller.deviceInfo?.supportsArtwork == true {
-                    Divider()
-                    artworkRow
-                }
-
-                // The iTunes sync radio only means something for an iPod that
-                // mirrors the library. A manually managed one has no selection
-                // for it to govern, so it goes rather than sitting inert.
-                if !isManual {
-                    Divider()
-                    syncModeRow
-                }
-
-                Divider()
-
-                Text("Conversion")
-                    .font(.subheadline)
-                    .fontWeight(.medium)
-                if controller.deviceInfo != nil {
-                    qualityRow
-                }
-                ConversionSectionView(store: libraryStore)
             }
-            .padding(.vertical, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            pathRow(
+                label: "Playlists",
+                path: playlistStore.directory.path,
+                placeholder: "",
+                help: "The folder My Pod reads .m3u playlists from."
+            ) {
+                if let url = FolderPicker.choosePlaylistFolder() {
+                    playlistStore.chooseDirectory(url)
+                }
+            }
+
+            if controller.deviceInfo != nil {
+                Divider()
+                managementRow
+            }
+
+            if controller.deviceInfo?.supportsArtwork == true {
+                Divider()
+                artworkRow
+            }
+
+            // The iTunes sync radio only means something for an iPod that
+            // mirrors the library. A manually managed one has no selection
+            // for it to govern, so it goes rather than sitting inert.
+            if !isManual {
+                Divider()
+                syncModeRow
+            }
+
+            Divider()
+
+            Text("Conversion")
+                .font(.subheadline)
+                .fontWeight(.medium)
+            if controller.deviceInfo != nil {
+                qualityRow
+            }
+            ConversionSectionView(store: libraryStore)
         }
+        .podDetailCard()
     }
 
     /// The iTunes sync radio. Kept in the same order and near enough the same
@@ -307,6 +331,7 @@ struct GeneralTabView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             Button(path == nil ? "Choose…" : "Change…", action: change)
+                .podCapsuleButton()
         }
         .help(help)
     }
@@ -348,7 +373,9 @@ struct GeneralTabView: View {
     // MARK: - Danger zone
 
     private var dangerZone: some View {
-        GroupBox("Danger Zone") {
+        VStack(alignment: .leading, spacing: 12) {
+            PodDetailHeading(title: "Danger Zone", systemImage: "exclamationmark.triangle")
+            Divider()
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Reset iPod").fontWeight(.medium)
@@ -365,9 +392,8 @@ struct GeneralTabView: View {
                     .tint(.red)
                     .disabled(controller.status != .ready)
             }
-            .padding(.vertical, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .podDetailCard()
         .confirmationDialog("Reset iPod entirely?", isPresented: $showResetConfirm, titleVisibility: .visible) {
             Button("Reset iPod", role: .destructive) {
                 Log.ui.info("user confirmed Reset iPod")
@@ -382,11 +408,12 @@ struct GeneralTabView: View {
     }
 
     private func infoRow(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(label)
-                .frame(width: 110, alignment: .leading)
+                .frame(width: 60, alignment: .leading)
                 .foregroundStyle(.secondary)
             Text(value)
+                .fontWeight(.medium)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

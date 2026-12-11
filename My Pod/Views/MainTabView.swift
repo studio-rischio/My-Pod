@@ -45,9 +45,7 @@ struct MainTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TabBar(tabs: tabs, selection: $selection)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+            tabBar
 
             Divider()
 
@@ -83,6 +81,27 @@ struct MainTabView: View {
         .onChange(of: tabs, initial: true) { _, available in
             guard !available.contains(selection) else { return }
             selection = available.first ?? .general
+        }
+    }
+
+    @ViewBuilder
+    private var tabBar: some View {
+        if #available(macOS 26, *) {
+            PodGlassTabs(
+                tabs: tabs,
+                selection: $selection,
+                title: \.rawValue,
+                symbol: \.systemImage,
+                accessibilityLabel: "Main tabs"
+            )
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+                .background { PodChromeTint() }
+        } else {
+            TabBar(tabs: tabs, selection: $selection)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
         }
     }
 }

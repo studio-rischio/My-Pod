@@ -1,15 +1,18 @@
 import Foundation
 
-struct PlaylistEntry: Identifiable, Sendable, Hashable, Codable {
+nonisolated struct PlaylistEntry: Identifiable, Sendable, Hashable, Codable {
     let id: UUID
     /// Path written to the .m3u file. Conventionally relative to the library
     /// root (e.g. "Beck/Sea Change/01 The Golden Age.mp3"); may be absolute
     /// for tracks that live outside the library root.
     var path: String
 
-    init(id: UUID = UUID(), path: String) {
+    var extendedInfo: String?
+
+    init(id: UUID = UUID(), path: String, extendedInfo: String? = nil) {
         self.id = id
         self.path = path
+        self.extendedInfo = extendedInfo
     }
 
     var isAbsolute: Bool { path.hasPrefix("/") }
@@ -39,7 +42,7 @@ struct PlaylistEntry: Identifiable, Sendable, Hashable, Codable {
     }
 }
 
-struct Playlist: Identifiable, Sendable, Hashable {
+nonisolated struct Playlist: Identifiable, Sendable, Hashable {
     let id: UUID
     var name: String
     var entries: [PlaylistEntry]

@@ -17,26 +17,26 @@ struct ManualSheetView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
+        TransferSheetChrome(
+            title: "Manual Changes",
+            stage: stage,
+            subtitle: stage == .review ? "Review the queue before applying changes." : nil
+        ) {
+            stateBadge
+        } content: {
             content
-                .frame(minWidth: 480, minHeight: 280)
-            Divider()
+        } footer: {
             footer
         }
-        .frame(width: 540)
     }
 
-    private var header: some View {
-        HStack {
-            Text("Manual Changes")
-                .font(.headline)
-            Spacer()
-            stateBadge
+    private var stage: TransferSheetStage {
+        switch store.state {
+        case .idle, .loading: .review
+        case .adding, .removing, .artwork, .saving: .running
+        case .finished: .finished
+        case .failed: .failed
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
     }
 
     @ViewBuilder
@@ -45,16 +45,15 @@ struct ManualSheetView: View {
         case .idle, .loading:
             EmptyView()
         case .adding, .removing, .artwork, .saving:
-            ProgressView().controlSize(.small)
+            TransferStatusBadge(title: "In progress", systemImage: "arrow.triangle.2.circlepath", busy: true)
         case .finished(let outcome):
-            Label(outcome.cancelled ? "Cancelled" : "Done",
-                  systemImage: outcome.cancelled ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(outcome.cancelled ? .orange : .green)
-                .font(.callout)
+            TransferStatusBadge(
+                title: outcome.cancelled ? "Cancelled" : "Done",
+                systemImage: outcome.cancelled ? "xmark.circle.fill" : "checkmark.circle.fill",
+                tint: outcome.cancelled ? .orange : .green
+            )
         case .failed:
-            Label("Failed", systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-                .font(.callout)
+            TransferStatusBadge(title: "Failed", systemImage: "exclamationmark.triangle.fill", tint: .orange)
         }
     }
 
@@ -81,53 +80,49 @@ struct ManualSheetView: View {
     // MARK: - Panes
 
     private var queueView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                summaryRow("Add", count: newCount, bytes: store.pending.adding, color: .accentColor)
-                summaryRow("Remove", count: store.markedForRemoval.count, bytes: store.pending.removing, color: .red)
+        VStack(alignment: .leading, spacing: 12) {
+            PodDetailHeading(title: "Queued Changes", systemImage: "music.note")
+            TransferMetrics {
+                TransferMetric(title: "Add", count: newCount, systemImage: "plus", tint: .accentColor, bytes: store.pending.adding)
+                TransferMetric(title: "Remove", count: store.markedForRemoval.count, systemImage: "minus", tint: .red, bytes: store.pending.removing)
                 if alreadyThere > 0 {
-                    summaryRow("Already on iPod", count: alreadyThere, color: .secondary)
+                    TransferMetric(title: "Already on iPod", count: alreadyThere, systemImage: "equal", tint: .secondary)
                 }
                 if convertCount > 0 {
-                    summaryRow("Convert", count: convertCount, color: .orange)
+                    TransferMetric(title: "Convert", count: convertCount, systemImage: "waveform", tint: .orange)
                 }
+            }
 
-                Label(
-                    "Only the tracks you marked are removed. Everything else on this iPod is left exactly as it is.",
-                    systemImage: "info.circle"
-                )
-                .font(.caption)
+            Label("Only the tracks you marked are removed.", systemImage: "info.circle")
+                .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-                if !store.queuedTracks.isEmpty {
-                    Divider().padding(.vertical, 4)
-                    Text("Queued (\(store.queuedTracks.count)):")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(store.queuedTracks.prefix(20), id: \.id) { track in
-                            Text("\(track.artist) — \(track.title)")
-                                .font(.caption)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                        if store.queuedTracks.count > 20 {
-                            Text("…and \(store.queuedTracks.count - 20) more")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
+            if !store.queuedTracks.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    PodDetailHeading(title: "Queued Tracks (\(store.queuedTracks.count))", systemImage: "music.note.list")
+                    ForEach(store.queuedTracks.prefix(20), id: \.id) { track in
+                        let name = "\(track.artist) — \(track.title)"
+                        Text(name)
+                            .font(.callout)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(name)
+                    }
+                    if store.queuedTracks.count > 20 {
+                        Text("…and \(store.queuedTracks.count - 20) more")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
+                .podDetailCard()
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private func progressView(_ title: String, completed: Int, total: Int, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.title3)
+            PodDetailHeading(title: title, systemImage: "arrow.triangle.2.circlepath")
             if total > 0 {
                 ProgressView(value: Double(completed), total: Double(total))
                 Text("\(completed) of \(total)")
@@ -144,76 +139,81 @@ struct ManualSheetView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            Spacer()
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .podDetailCard()
     }
 
     private func finishedView(_ outcome: ManualTransferOutcome) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(outcome.cancelled ? "Stopped after the current track" : "Finished")
-                .font(.title3)
-            summaryRow("Added", count: outcome.added, color: .accentColor)
-            if outcome.removed > 0 { summaryRow("Removed", count: outcome.removed, color: .red) }
-            if outcome.skipped > 0 { summaryRow("Already on iPod", count: outcome.skipped, color: .secondary) }
-            if outcome.failed > 0 { summaryRow("Failed", count: outcome.failed, color: .orange) }
-            if outcome.artworkUpdated > 0 {
-                summaryRow("Cover art updated", count: outcome.artworkUpdated, color: .orange)
+            TransferResultHeading(
+                title: outcome.cancelled ? "Stopped after the current track" : "Transfer complete",
+                systemImage: outcome.cancelled ? "xmark.circle.fill" : "checkmark.seal.fill",
+                tint: outcome.cancelled ? .orange : .green
+            )
+
+            TransferMetrics {
+                TransferMetric(title: "Added", count: outcome.added, systemImage: "plus", tint: .accentColor)
+                if outcome.removed > 0 {
+                    TransferMetric(title: "Removed", count: outcome.removed, systemImage: "minus", tint: .red)
+                }
+                if outcome.skipped > 0 {
+                    TransferMetric(title: "Already on iPod", count: outcome.skipped, systemImage: "equal", tint: .secondary)
+                }
+                if outcome.failed > 0 {
+                    TransferMetric(title: "Failed", count: outcome.failed, systemImage: "exclamationmark.triangle", tint: .orange)
+                }
+                if outcome.artworkUpdated > 0 {
+                    TransferMetric(title: "Cover art updated", count: outcome.artworkUpdated, systemImage: "photo", tint: .orange)
+                }
             }
             if outcome.cancelled {
                 Label(
                     "Everything transferred before you cancelled has been saved to the iPod.",
                     systemImage: "checkmark.circle"
                 )
-                .font(.caption)
+                .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func failedView(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Couldn't finish", systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-                .font(.title3)
+            TransferResultHeading(title: "Couldn't finish", systemImage: "exclamationmark.triangle.fill", tint: .orange)
             Text(message)
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer()
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .podDetailCard()
     }
 
     // MARK: - Footer
 
     @ViewBuilder
     private var footer: some View {
-        HStack {
+        HStack(spacing: 8) {
             Spacer()
             switch store.state {
             case .idle, .loading:
                 Button("Cancel") { dismiss() }
+                    .podCapsuleButton()
                 Button("Apply") { onCommit() }
-                    .buttonStyle(.borderedProminent)
+                    .podCapsuleButton(prominent: true)
                     .disabled(!store.hasPendingChanges)
             case .adding, .removing, .artwork:
                 Button("Cancel") { store.cancel() }
+                    .podCapsuleButton()
             case .saving:
                 // Never offer a way out mid-save: the iTunesDB is being written.
-                Button("Cancel") { }.disabled(true)
+                Button("Cancel") { }
+                    .podCapsuleButton()
+                    .disabled(true)
             case .finished, .failed:
                 Button("Done") { dismiss() }
-                    .buttonStyle(.borderedProminent)
+                    .podCapsuleButton(prominent: true)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
     }
 
     // MARK: - Arithmetic
@@ -232,21 +232,5 @@ struct ManualSheetView: View {
         return store.queuedTracks.filter {
             !onDevice.contains(TrackKey(library: $0)) && $0.needsConversion(under: ceiling)
         }.count
-    }
-
-    private func summaryRow(_ label: String, count: Int, bytes: UInt64? = nil, color: Color) -> some View {
-        HStack {
-            Circle().fill(color).frame(width: 8, height: 8)
-            Text(label)
-            Spacer()
-            if let bytes, bytes > 0 {
-                Text(SyncEngine.byteString(bytes))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            Text("\(count)")
-                .fontWeight(.medium)
-                .monospacedDigit()
-        }
     }
 }

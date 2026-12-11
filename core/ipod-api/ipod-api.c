@@ -182,12 +182,12 @@ static void mypod_glib_log_handler(const gchar *log_domain,
     fflush(stderr);
 }
 
-IPodDB *ipod_open(const char *mountpoint, char **error)
+static IPodDB *open_database(const char *mountpoint, char **error, gboolean read_only)
 {
-    static int log_handler_installed = 0;
-    if (!log_handler_installed) {
+    static gsize log_handler_installed = 0;
+    if (g_once_init_enter(&log_handler_installed)) {
         g_log_set_default_handler(mypod_glib_log_handler, NULL);
-        log_handler_installed = 1;
+        g_once_init_leave(&log_handler_installed, 1);
     }
 
     if (!mountpoint) {
@@ -196,7 +196,8 @@ IPodDB *ipod_open(const char *mountpoint, char **error)
     }
 
     GError *gerror = NULL;
-    Itdb_iTunesDB *itdb = itdb_parse(mountpoint, &gerror);
+    Itdb_iTunesDB *itdb = read_only ? itdb_parse_read_only(mountpoint, &gerror)
+                                 : itdb_parse(mountpoint, &gerror);
 
     if (!itdb) {
         if (error) {
@@ -219,6 +220,25 @@ IPodDB *ipod_open(const char *mountpoint, char **error)
 
     if (error) *error = NULL;
     return db;
+}
+
+IPodDB *ipod_open(const char *mountpoint, char **error)
+{
+    return open_database(mountpoint, error, FALSE);
+}
+
+IPodDB *ipod_open_read_only(const char *mountpoint, char **error)
+{
+    return open_database(mountpoint, error, TRUE);
+}
+
+char *ipod_music_directory(IPodDB *db)
+{
+    if (!db) return NULL;
+    gchar *directory = itdb_get_music_dir(db->mountpoint);
+    char *result = glib_strdup(directory);
+    g_free(directory);
+    return result;
 }
 
 void ipod_close(IPodDB *db)
@@ -265,14 +285,34 @@ static void mypod_dump_artwork_state(IPodDB *db, const char *label)
     fflush(stderr);
 }
 
-IPodResult ipod_save(IPodDB *db)
+IPodResult ipod_check_database_write(IPodDB *db)
 {
     IPodResult result = {0, NULL};
-
     if (!db || !db->itdb) {
         result.error = strdup("Invalid database handle");
         return result;
     }
+
+    /* Exercise the same checksum path on an in-memory header. This checks
+     * availability of model-specific signing data without exporting files. */
+    union {
+        guint64 alignment;
+        unsigned char bytes[244];
+    } header = {0};
+    memcpy(header.bytes, "mhbd", 4);
+    GError *error = NULL;
+    result.success = itdb_device_write_checksum(db->itdb->device, header.bytes,
+                                                sizeof(header.bytes), &error);
+    if (!result.success)
+        result.error = error ? error_to_string(error) : strdup("Database checksum data unavailable");
+    return result;
+}
+
+IPodResult ipod_save(IPodDB *db)
+{
+    IPodResult result = ipod_check_database_write(db);
+    if (!result.success) return result;
+    result.success = 0;
 
     mypod_dump_artwork_state(db, "before-save");
 
@@ -292,6 +332,23 @@ IPodResult ipod_save(IPodDB *db)
  * Device Information
  * ============================================================================ */
 
+static const char *device_symbol_name(Itdb_IpodGeneration generation)
+{
+    switch (generation) {
+    case ITDB_IPOD_GENERATION_SHUFFLE_1: return "ipod.shuffle.gen1";
+    case ITDB_IPOD_GENERATION_SHUFFLE_2: return "ipod.shuffle.gen2";
+    case ITDB_IPOD_GENERATION_SHUFFLE_3: return "ipod.shuffle.gen3";
+    case ITDB_IPOD_GENERATION_SHUFFLE_4: return "ipod.shuffle.gen4";
+    case ITDB_IPOD_GENERATION_TOUCH_1:
+    case ITDB_IPOD_GENERATION_TOUCH_2:
+    case ITDB_IPOD_GENERATION_TOUCH_3:
+    case ITDB_IPOD_GENERATION_TOUCH_4:
+        return "ipod.touch";
+    default:
+        return "ipod";
+    }
+}
+
 IPodDeviceInfo *ipod_get_device_info(IPodDB *db)
 {
     if (!db || !db->itdb) return NULL;
@@ -307,6 +364,7 @@ IPodDeviceInfo *ipod_get_device_info(IPodDB *db)
             info->model_name = glib_strdup(itdb_info_get_ipod_model_name_string(ipod_info->ipod_model));
             info->generation = glib_strdup(itdb_info_get_ipod_generation_string(ipod_info->ipod_generation));
             info->capacity_gb = ipod_info->capacity;
+            info->symbol_name = device_symbol_name(ipod_info->ipod_generation);
             /* Only report a model number when the device was really
                identified. itdb_device_get_ipod_info() never returns NULL: with
                no SysInfo it hands back the table's "Invalid" row, and with an
@@ -1335,6 +1393,28 @@ int ipod_clear_user_playlists(IPodDB *db)
 /* ============================================================================
  * Artwork
  * ============================================================================ */
+
+static gboolean genre_is_blank(const char *value)
+{
+    if (!value) return TRUE;
+    if (!g_utf8_validate(value, -1, NULL)) return FALSE;
+    for (const char *p = value; *p; p = g_utf8_next_char(p)) {
+        if (!g_unichar_isspace(g_utf8_get_char(p))) return FALSE;
+    }
+    return TRUE;
+}
+
+int ipod_fill_track_genre(IPodDB *db, uint32_t track_id, const char *genre)
+{
+    if (!db || !db->itdb || genre_is_blank(genre)) return 0;
+
+    Itdb_Track *track = itdb_track_by_id(db->itdb, track_id);
+    if (!track || !genre_is_blank(track->genre)) return 0;
+
+    g_free(track->genre);
+    track->genre = g_strdup(genre);
+    return 1;
+}
 
 IPodResult ipod_set_track_artwork(IPodDB *db, uint32_t track_id, const char *image_path)
 {

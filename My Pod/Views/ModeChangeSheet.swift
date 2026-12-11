@@ -58,8 +58,9 @@ struct ModeChangeSheet: View {
                 Spacer()
                 Button("Cancel", action: onCancel)
                     .keyboardShortcut(.cancelAction)
+                    .podCapsuleButton()
                 Button(confirmTitle, action: onConfirm)
-                    .buttonStyle(.borderedProminent)
+                    .podCapsuleButton(prominent: true)
                     // Destructive only in the direction that can strand music.
                     .tint(strandedCount > 0 && !target ? .red : .accentColor)
             }

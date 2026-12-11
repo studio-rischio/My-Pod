@@ -14,31 +14,17 @@ struct ManualTabView: View {
             if controller.status == .ready, let device = controller.device {
                 // What's on the iPod leads, and the changes you're staging sit
                 // beside it — you read the device first, then act on it.
-                HStack(alignment: .top, spacing: 0) {
-                    devicePane(device: device)
-                        .frame(
-                            minWidth: 450,
-                            maxWidth: .infinity,
-                            maxHeight: .infinity,
-                            alignment: .topLeading
-                        )
-
-                    Divider()
-
-                    addPane()
-                        .frame(
-                            minWidth: 330,
-                            idealWidth: 390,
-                            maxWidth: 520,
-                            maxHeight: .infinity,
-                            alignment: .topLeading
-                        )
+                GeometryReader { geometry in
+                    let availableWidth = max(0, geometry.size.width - 16)
+                    let queueWidth = min(520, availableWidth * 0.44)
+                    HStack(alignment: .top, spacing: 16) {
+                        devicePane(device: device)
+                            .frame(width: availableWidth - queueWidth)
+                        addPane()
+                            .frame(width: queueWidth)
+                    }
                 }
-                .frame(
-                    maxWidth: .infinity,
-                    maxHeight: .infinity,
-                    alignment: .topLeading
-                )
+                .padding(16)
             } else {
                 unavailableState
                     .frame(
@@ -46,6 +32,8 @@ struct ManualTabView: View {
                         maxHeight: .infinity,
                         alignment: .topLeading
                     )
+                    .podDetailCard(inset: 0)
+                    .padding(16)
             }
         }
         .frame(
@@ -53,6 +41,7 @@ struct ManualTabView: View {
             maxHeight: .infinity,
             alignment: .topLeading
         )
+        .background(Color(nsColor: .windowBackgroundColor))
         .task(id: controller.snapshot) {
             await store.refresh(device: controller.device)
         }
@@ -60,35 +49,36 @@ struct ManualTabView: View {
 
     private func addPane() -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Add Music")
-                .font(.headline)
+            PodDetailHeading(title: "Add Music", systemImage: "plus.circle")
 
             dropZone
 
-            HStack {
+            HStack(spacing: 8) {
                 Button("Add Files…", action: chooseFiles)
+                    .podCapsuleButton()
                 Button("Add Folder…", action: chooseFolder)
+                    .podCapsuleButton()
                 Spacer()
                 if !store.queuedTracks.isEmpty {
                     Button("Clear") { store.clearQueue() }
+                        .podCapsuleButton()
                         .disabled(store.isBusy)
                 }
             }
+            .controlSize(.small)
 
             Divider()
 
             if store.queuedTracks.isEmpty {
-                // Spans the pane deliberately. `ContentUnavailableView` centres
-                // its own contents, but only within whatever width it is given —
-                // and the enclosing VStack is `.leading`, so at its intrinsic
-                // width it sits left of centre. It only looked right at the
-                // minimum window size, where the two happen to coincide.
-                ContentUnavailableView(
-                    "No Music Queued",
-                    systemImage: "music.note",
-                    description: Text("Drop files or a folder above. Adding music never removes tracks already on the iPod.")
-                )
-                .frame(maxWidth: .infinity)
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("No Music Queued", systemImage: "music.note")
+                        .font(.headline)
+                    Text("Drop files or a folder above. Adding music never removes tracks already on the iPod.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
                 List(store.queuedTracks) { track in
                     HStack(spacing: 8) {
@@ -128,18 +118,19 @@ struct ManualTabView: View {
             if store.isBusy {
                 HStack {
                     Button("Cancel") { store.cancel() }
+                        .podCapsuleButton()
                     Spacer()
                 }
             }
         }
-        .padding(16)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .podDetailCard()
     }
 
     private func devicePane(device: IPodDevice) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Music on iPod")
-                    .font(.headline)
+                PodDetailHeading(title: "Music on iPod", systemImage: "ipod")
                 Spacer()
                 Text("\(store.deviceTracks.count) tracks")
                     .font(.caption)
@@ -150,6 +141,8 @@ struct ManualTabView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
+                .podCapsuleButton()
+                .controlSize(.small)
                 .help("Refresh tracks on iPod")
                 .disabled(store.isBusy)
             }
@@ -175,6 +168,7 @@ struct ManualTabView: View {
                 }
             }
             .searchable(text: $store.searchText, prompt: "Search iPod")
+            .clipShape(.rect(cornerRadius: 8))
 
             HStack {
                 if store.markedForRemoval.isEmpty {
@@ -197,10 +191,11 @@ struct ManualTabView: View {
                 // so a mis-click is undoable and the cost shows up in the storage
                 // bar first — the same bargain library mode offers.
                 Button("Remove Selected") { store.markSelectedForRemoval() }
+                    .podCapsuleButton()
                     .disabled(store.selectedDeviceTrackIDs.isEmpty || store.isBusy)
             }
         }
-        .padding(16)
+        .podDetailCard()
     }
 
     private var dropZone: some View {
@@ -215,13 +210,13 @@ struct ManualTabView: View {
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 20)
+        .padding(.vertical, 16)
         .background(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: 12)
                 .fill(dropTargeted ? Color.accentColor.opacity(0.08) : Color.secondary.opacity(0.06))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(dropTargeted ? Color.accentColor : Color.secondary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
         )
         .dropDestination(for: URL.self) { urls, _ in

@@ -245,6 +245,13 @@ final class ManualTransferStore {
             return
         }
 
+        do {
+            try await device.checkDatabaseWrite()
+        } catch {
+            state = .failed(error.localizedDescription)
+            return
+        }
+
         // 1. Removals.
         for (index, track) in marked.enumerated() {
             if cancelRequested { break }
@@ -294,6 +301,7 @@ final class ManualTransferStore {
                         bitrate: props.bitrate,
                         sampleRate: props.sampleRate,
                         filetype: props.filetypeString,
+                        genre: await AudioMetadataReader.genre(track.url),
                         artworkPath: artwork?.path
                     )
                     existingKeys.insert(TrackKey(library: track))

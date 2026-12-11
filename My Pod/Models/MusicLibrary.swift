@@ -193,6 +193,7 @@ nonisolated struct LibraryTrack: Sendable, Identifiable, Hashable {
     let title: String            // parsed from filename
     let fileExtension: String
     let sizeBytes: UInt64
+    var fileDate: Date? = nil
     /// What the file actually is. Deliberately not "does it need converting" —
     /// that answer depends on which iPod is being filled, so it's computed by
     /// `needsConversion(under:)` at the point of use.
@@ -239,6 +240,7 @@ nonisolated struct MusicLibrary: Sendable {
     var artists: [LibraryArtist]
     var totalTracks: Int
     var scannedAt: Date
+    var scanIssues: [String] = []
 
     static let empty = MusicLibrary(root: URL(fileURLWithPath: "/"), artists: [], totalTracks: 0, scannedAt: .distantPast)
 }

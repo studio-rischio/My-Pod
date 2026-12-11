@@ -5,6 +5,7 @@ import Foundation
 nonisolated struct DeviceInfo: Sendable, Equatable {
     var modelName: String
     var generation: String
+    var symbolName: String
     /// The model number libgpod matched, e.g. `A726`. `nil` when the device
     /// could not be identified — the normal state for an iPod restored by
     /// Finder or by Windows, neither of which writes `SysInfo`.
@@ -26,6 +27,7 @@ nonisolated struct DeviceInfo: Sendable, Equatable {
     init(_ raw: UnsafePointer<IPodDeviceInfo>, mountpoint: URL) {
         self.modelName = raw.pointee.model_name.flatMap { String(cString: $0) } ?? "Unknown iPod"
         self.generation = raw.pointee.generation.flatMap { String(cString: $0) } ?? ""
+        self.symbolName = raw.pointee.symbol_name.map { String(cString: $0) } ?? "ipod"
         self.modelNumber = raw.pointee.model_number.flatMap { String(cString: $0) }
         self.capacityGB = raw.pointee.capacity_gb
         self.trackCount = Int(raw.pointee.track_count)

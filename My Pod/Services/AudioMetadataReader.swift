@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import CoreMedia
 import Foundation
@@ -35,6 +36,42 @@ enum AudioMetadataReader {
               let item = items.first(where: { $0.identifier == vorbisAlbum }),
               let name = await trimmedString(of: item) else { return nil }
         return name
+    }
+
+    nonisolated static func genre(_ url: URL) async -> String? {
+        // Core Audio resolves both free-text tags and numeric iTunes/ID3 genres.
+        if let genre = audioFileGenre(url) {
+            return genre
+        }
+
+        let asset = AVURLAsset(url: url)
+        guard let metadata = try? await asset.load(.metadata) else { return nil }
+        for item in metadata {
+            switch item.identifier?.rawValue {
+            case "itsk/%A9gen", "id3/TCON", "mdta/com.apple.quicktime.genre":
+                if let genre = await trimmedString(of: item) { return genre }
+            case let identifier? where identifier.uppercased() == "VORB/GENRE":
+                if let genre = await trimmedString(of: item) { return genre }
+            default:
+                continue
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func audioFileGenre(_ url: URL) -> String? {
+        var file: AudioFileID?
+        guard AudioFileOpenURL(url as CFURL, .readPermission, 0, &file) == noErr,
+              let file else { return nil }
+        defer { AudioFileClose(file) }
+
+        var info: Unmanaged<CFDictionary>?
+        var size = UInt32(MemoryLayout.size(ofValue: info))
+        guard AudioFileGetProperty(file, kAudioFilePropertyInfoDictionary, &size, &info) == noErr,
+              let dictionary = info?.takeRetainedValue() as? [String: Any],
+              let genre = dictionary[kAFInfoDictionary_Genre] as? String else { return nil }
+        let trimmed = genre.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private nonisolated static func trimmedString(of item: AVMetadataItem) async -> String? {

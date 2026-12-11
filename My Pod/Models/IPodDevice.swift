@@ -31,6 +31,7 @@ struct SyncStats: Sendable, Equatable {
 actor IPodDevice {
     let mountpoint: URL
     private nonisolated(unsafe) var db: OpaquePointer?
+    private var photoArtwork: PhotoArtwork?
 
     init(mountpoint: URL) {
         self.mountpoint = mountpoint
@@ -49,12 +50,62 @@ actor IPodDevice {
         }
         ipod_free_string(errorPtr)
         self.db = handle
+        if PhotoArtwork.applies(modelCode: deviceInfo()?.modelNumber,
+                                appleUSBProductID: USBSerial.appleProductID(for: mountpoint)) {
+            photoArtwork = PhotoArtwork()
+        }
     }
 
     func close() {
         guard let db else { return }
         ipod_close(db)
         self.db = nil
+        photoArtwork = nil
+    }
+
+    func checkDatabaseWrite() throws {
+        guard let db else { throw IPodError.notOpen }
+        let result = ipod_check_database_write(db)
+        defer { ipod_free_string(result.error) }
+        guard result.success != 0 else {
+            let reason = result.error.map { String(cString: $0) } ?? "Database checksum unavailable"
+            let model = deviceInfo()?.modelNumber ?? "iPod"
+            throw IPodError.syncFailed("\(model): \(reason). Stopped before changing files on the iPod.")
+        }
+    }
+
+    func auditMusicFiles() throws -> IPodMusicFileAudit {
+        var error: UnsafeMutablePointer<CChar>?
+        let handle = mountpoint.path.withCString { ipod_open_read_only($0, &error) }
+        defer { ipod_free_string(error) }
+        guard let handle else {
+            throw IPodError.openFailed(error.map { String(cString: $0) } ?? "Database unavailable")
+        }
+        defer { ipod_close(handle) }
+
+        guard let directory = ipod_music_directory(handle) else {
+            throw IPodError.openFailed("Music folder unavailable")
+        }
+        defer { ipod_free_string(directory) }
+        let music = URL(fileURLWithPath: String(cString: directory), isDirectory: true)
+        var references: [IPodMusicFileAudit.Reference] = []
+        for index in 0..<ipod_get_track_count(handle) {
+            try Task.checkCancellation()
+            guard let raw = ipod_get_track_at_index(handle, index) else {
+                throw IPodError.openFailed("Couldn't read all track records")
+            }
+            defer { ipod_free_track_info(raw) }
+            references.append(.init(
+                title: raw.pointee.title.map { String(cString: $0) } ?? "",
+                path: raw.pointee.ipod_path.map { String(cString: $0) } ?? ""
+            ))
+        }
+        return try IPodMusicFileAudit.inspect(mount: mountpoint, music: music, references: references)
+    }
+
+    func scheduleRockWheelGenres(previousCount: Int?) throws -> RockWheelGenreImport.Result {
+        guard db != nil else { throw IPodError.notOpen }
+        return try RockWheelGenreImport.schedule(on: mountpoint, previousCount: previousCount)
     }
 
     func save() throws {
@@ -142,13 +193,23 @@ actor IPodDevice {
         let nfcGenre  = genre?.precomposedStringWithCanonicalMapping
         let nfcFiletype = filetype?.precomposedStringWithCanonicalMapping
 
+        var preparedArtwork: String?
+        if let artworkPath {
+            do {
+                preparedArtwork = try prepareArtwork(at: artworkPath)
+            } catch {
+                // A failed image conversion must not prevent the song from syncing.
+                Log.artwork.warning("Couldn't prepare iPod Photo artwork: \(error.localizedDescription)")
+            }
+        }
+
         let result: IPodResult = filepath.path.withCString { fpath in
             nfcTitle.withCString { t in
                 nfcArtist.withCString { a in
                     nfcAlbum.withCString { al in
                         let genreCStr = nfcGenre?.withCString { strdup($0) }
                         let filetypeCStr = nfcFiletype?.withCString { strdup($0) }
-                        let artworkCStr = artworkPath?.withCString { strdup($0) }
+                        let artworkCStr = preparedArtwork?.withCString { strdup($0) }
                         defer {
                             free(genreCStr)
                             free(filetypeCStr)
@@ -254,11 +315,23 @@ actor IPodDevice {
         return Int(ipod_clear_user_playlists(db))
     }
 
+    func fillMissingGenres(_ genres: [UInt32: String]) -> Int {
+        guard let db else { return 0 }
+        var updated = 0
+        for (id, genre) in genres {
+            updated += Int(genre.precomposedStringWithCanonicalMapping.withCString {
+                ipod_fill_track_genre(db, id, $0)
+            })
+        }
+        return updated
+    }
+
     /// Attach a thumbnail image to a track that's already on the iPod.
     /// libgpod renders the actual thumbnails lazily on the next `save()`.
     func setTrackArtwork(trackID: UInt32, imagePath: String) throws {
         guard let db else { throw IPodError.notOpen }
-        let result = imagePath.withCString { cstr in
+        let preparedArtwork = try prepareArtwork(at: imagePath)
+        let result = preparedArtwork.withCString { cstr in
             ipod_set_track_artwork(db, trackID, cstr)
         }
         if result.success == 0 {
@@ -267,6 +340,11 @@ actor IPodDevice {
             throw IPodError.saveFailed(msg)
         }
         ipod_free_string(result.error)
+    }
+
+    private func prepareArtwork(at path: String) throws -> String {
+        guard let photoArtwork else { return path }
+        return try photoArtwork.prepare(URL(fileURLWithPath: path)).path
     }
 
     /// Mirror `folder` to the iPod via `ipod_sync_folder`. The folder must be

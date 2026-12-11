@@ -12,10 +12,8 @@
 # the end is mandatory, not cosmetic.
 #
 # Architecture-agnostic by construction: it follows whatever the binary actually
-# references. For the arm64 build that's /opt/homebrew/opt/...; for the Intel
-# build it's Vendor/intel-deps/lib/..., staged by Scripts/fetch-intel-deps.sh.
-# Both are absolute paths outside /usr/lib, which is the only property the walk
-# below cares about. Run it once per architecture, on each built .app.
+# references. Release builds stage libraries in Vendor before linking, and
+# build.sh calls this script automatically for each Release bundle.
 #
 # Note on gdk-pixbuf: its PNG and JPEG decoders are compiled into
 # libgdk_pixbuf itself (Homebrew ships no external loader for either), and
@@ -66,7 +64,7 @@ needs_bundling() {
 deps_of() {
     local bin="$1" id
     id="$(otool -D "$bin" 2>/dev/null | tail -n +2)"
-    otool -L "$bin" 2>/dev/null | tail -n +2 | awk '{print $1}' | while read -r dep; do
+    otool -L "$bin" 2>/dev/null | sed '1d; s/^[[:space:]]*//; s/ (compatibility version.*$//' | while read -r dep; do
         [ "$dep" = "$id" ] && continue
         echo "$dep"
     done
@@ -92,11 +90,9 @@ while [ $head -lt ${#queue[@]} ]; do
         base="$(basename "$dep")"
         target="$FRAMEWORKS/$base"
 
-        if [ ! -f "$target" ]; then
-            if [ ! -f "$dep" ]; then
-                warn "missing on this machine, skipping: $dep"
-                continue
-            fi
+        if [[ " $copied " != *" $base "* ]]; then
+            [ -f "$dep" ] || fail "missing dependency: $dep"
+            rm -f "$target"
             cp "$dep" "$target"
             # Homebrew installs dylibs read-only; install_name_tool needs write.
             chmod u+w "$target"
