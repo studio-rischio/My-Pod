@@ -2,54 +2,58 @@ import SwiftUI
 
 struct SyncSheetView: View {
     @Bindable var engine: SyncEngine
+    let controller: IPodController
     let onCommit: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
+        TransferSheetChrome(
+            title: "Sync to iPod",
+            stage: stage,
+            subtitle: stage == .review ? "Review the changes before syncing." : nil
+        ) {
+            stateBadge
+        } content: {
             content
-                .frame(minWidth: 480, minHeight: 280)
-            Divider()
+        } footer: {
             footer
         }
-        .frame(width: 540)
     }
 
-    private var header: some View {
-        HStack {
-            Text("Sync")
-                .font(.headline)
-            Spacer()
-            stateBadge
+    private var stage: TransferSheetStage {
+        switch engine.state {
+        case .idle, .planning: .planning
+        case .planned: .review
+        case .running: .running
+        case .finished: .finished
+        case .failed: .failed
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
     }
 
     @ViewBuilder
     private var stateBadge: some View {
         switch engine.state {
-        case .idle: EmptyView()
+        case .idle:
+            EmptyView()
         case .planning:
-            HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Planning…").foregroundStyle(.secondary) }
+            TransferStatusBadge(title: "Planning…", systemImage: "clock", tint: .secondary, busy: true)
         case .planned:
-            Text("Ready").foregroundStyle(.secondary)
-        case .running(let p):
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text(engine.isCancelling ? "Cancelling…" : phaseLabel(p.phase))
-                    .foregroundStyle(.secondary)
-            }
+            TransferStatusBadge(title: "Ready", systemImage: "checkmark.circle")
+        case .running:
+            TransferStatusBadge(
+                title: engine.isCancelling ? "Cancelling…" : "In progress",
+                systemImage: "arrow.triangle.2.circlepath",
+                tint: engine.isCancelling ? .orange : .accentColor,
+                busy: true
+            )
         case .finished(let outcome):
-            if outcome.cancelled {
-                Label("Cancelled", systemImage: "xmark.circle.fill").foregroundStyle(.orange)
-            } else {
-                Label("Done", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-            }
+            TransferStatusBadge(
+                title: outcome.cancelled ? "Cancelled" : "Done",
+                systemImage: outcome.cancelled ? "xmark.circle.fill" : "checkmark.circle.fill",
+                tint: outcome.cancelled ? .orange : .green
+            )
         case .failed:
-            Label("Failed", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            TransferStatusBadge(title: "Failed", systemImage: "exclamationmark.triangle.fill", tint: .orange)
         }
     }
 
@@ -57,8 +61,11 @@ struct SyncSheetView: View {
     private var content: some View {
         switch engine.state {
         case .idle, .planning:
-            ProgressView("Computing what needs to change…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(alignment: .leading, spacing: 12) {
+                PodDetailHeading(title: "Computing what needs to change…", systemImage: "list.bullet.clipboard")
+                ProgressView().progressViewStyle(.linear)
+            }
+            .podDetailCard()
         case .planned(let plan):
             planView(plan)
         case .running(let progress):
@@ -71,47 +78,54 @@ struct SyncSheetView: View {
     }
 
     private func planView(_ plan: SyncPlan) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if !plan.hasWork {
-                    Label("iPod is already in sync.", systemImage: "checkmark.seal.fill")
-                        .foregroundStyle(.green)
-                        .font(.title3)
-                }
+        VStack(alignment: .leading, spacing: 16) {
+            if !plan.hasWork {
+                TransferResultHeading(title: "iPod is already in sync.", systemImage: "checkmark.seal.fill", tint: .green)
+                    .podDetailCard(inset: 12)
+            }
 
-                summaryRow("Add", count: plan.toAddCount, bytes: plan.addedBytes, color: .accentColor)
-                summaryRow("Remove", count: plan.toRemoveCount, bytes: plan.removedBytes, color: .red)
-                summaryRow("Unchanged", count: plan.unchangedCount, color: .secondary)
-                summaryRow("Convert (→\(engine.conversionService.ceiling.codec == .alac ? "ALAC" : "AAC"))", count: plan.pendingConversion.count, color: .orange)
-                // Normally zero, so it appears only when there's something to
-                // say rather than sitting at 0 above every sync.
-                if !plan.artworkUpdates.isEmpty {
-                    summaryRow("Update cover art", count: plan.artworkUpdates.count, color: .orange)
-                }
-
-                playlistSection(plan)
-
-                if !plan.toRemove.isEmpty {
-                    Divider().padding(.vertical, 4)
-                    Text("To remove (\(plan.toRemoveCount)):")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(plan.toRemove.prefix(20), id: \.id) { t in
-                            Text("• \(t.artist) — \(t.album) — \(t.title)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        if plan.toRemoveCount > 20 {
-                            Text("…and \(plan.toRemoveCount - 20) more.")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
+            VStack(alignment: .leading, spacing: 8) {
+                PodDetailHeading(title: "Music Changes", systemImage: "music.note")
+                TransferMetrics {
+                    TransferMetric(title: "Add", count: plan.toAddCount, systemImage: "plus", tint: .accentColor, bytes: plan.addedBytes)
+                    TransferMetric(title: "Remove", count: plan.toRemoveCount, systemImage: "minus", tint: .red, bytes: plan.removedBytes)
+                    TransferMetric(title: "Unchanged", count: plan.unchangedCount, systemImage: "equal", tint: .secondary)
+                    TransferMetric(
+                        title: "Convert to \(engine.conversionService.ceiling.codec == .alac ? "ALAC" : "AAC")",
+                        count: plan.pendingConversion.count,
+                        systemImage: "waveform",
+                        tint: .orange
+                    )
+                    if !plan.genreUpdates.isEmpty {
+                        TransferMetric(title: "Fill missing genres", count: plan.genreUpdates.count, systemImage: "tag", tint: .orange)
+                    }
+                    if !plan.artworkUpdates.isEmpty {
+                        TransferMetric(title: "Update cover art", count: plan.artworkUpdates.count, systemImage: "photo", tint: .orange)
                     }
                 }
             }
-            .padding(16)
+
+            playlistSection(plan)
+
+            if !plan.toRemove.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    PodDetailHeading(title: "Tracks to Remove (\(plan.toRemoveCount))", systemImage: "minus.circle", tint: .red)
+                    ForEach(plan.toRemove.prefix(20), id: \.id) { track in
+                        let name = "\(track.artist) — \(track.album) — \(track.title)"
+                        Text(name)
+                            .font(.callout)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(name)
+                    }
+                    if plan.toRemoveCount > 20 {
+                        Text("…and \(plan.toRemoveCount - 20) more.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .podDetailCard()
+            }
         }
     }
 
@@ -124,69 +138,63 @@ struct SyncSheetView: View {
         let unchanged = plan.playlists(.unchanged).count
 
         if !changed.isEmpty || plan.playlistCount > 0 {
-            Divider().padding(.vertical, 4)
-            HStack(spacing: 6) {
-                Text("Playlists")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if !changed.isEmpty {
-                    playlistCountBadge(count: plan.playlists(.added).count, kind: .added)
-                    playlistCountBadge(count: plan.playlists(.modified).count, kind: .modified)
-                    playlistCountBadge(count: plan.playlists(.removed).count, kind: .removed)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    PodDetailHeading(title: "Playlists", systemImage: "music.note.list")
+                    Spacer(minLength: 4)
+                    if !changed.isEmpty {
+                        playlistCountBadge(count: plan.playlists(.added).count, kind: .added)
+                        playlistCountBadge(count: plan.playlists(.modified).count, kind: .modified)
+                        playlistCountBadge(count: plan.playlists(.removed).count, kind: .removed)
+                    }
                 }
-            }
 
-            if changed.isEmpty {
-                Text("No playlist changes (\(plan.playlistCount) in sync).")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            } else {
-                VStack(alignment: .leading, spacing: 3) {
+                if changed.isEmpty {
+                    Text("No playlist changes (\(plan.playlistCount) in sync).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
                     ForEach(changed.prefix(20)) { change in
                         playlistChangeRow(change)
                     }
                     if changed.count > 20 {
                         Text("…and \(changed.count - 20) more.")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     if unchanged > 0 {
                         Text("\(unchanged) other playlist\(unchanged == 1 ? "" : "s") unchanged.")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    // Entries pointing at tracks that won't be on the iPod are
-                    // dropped silently during the write phase — say so, or the
-                    // per-playlist track counts look wrong.
+                    // Unresolved entries are omitted when writing the playlists.
                     let unresolved = plan.playlistChanges.reduce(0) { $0 + $1.unresolvedCount }
                     if unresolved > 0 {
                         Text("\(unresolved) playlist entr\(unresolved == 1 ? "y" : "ies") skipped — not selected for sync.")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
+            .podDetailCard()
         }
     }
 
     @ViewBuilder
     private func playlistCountBadge(count: Int, kind: PlaylistChange.Kind) -> some View {
         if count > 0 {
-            Label("\(count)", systemImage: playlistSymbol(kind))
-                .font(.caption)
-                .foregroundStyle(playlistColor(kind))
-                .labelStyle(.titleAndIcon)
+            TransferStatusBadge(title: String(count), systemImage: playlistSymbol(kind), tint: playlistColor(kind))
+                .accessibilityLabel("\(count) playlists \(kind.rawValue)")
         }
     }
 
     private func playlistChangeRow(_ change: PlaylistChange) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(spacing: 8) {
             Image(systemName: playlistSymbol(change.kind))
                 .foregroundStyle(playlistColor(change.kind))
                 .font(.caption)
             Text(change.name)
-                .font(.caption)
+                .font(.callout)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 8)
@@ -195,6 +203,9 @@ struct SyncSheetView: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
+        .padding(8)
+        .podBrowserRow()
+        .help(change.name)
     }
 
     private func playlistSymbol(_ kind: PlaylistChange.Kind) -> String {
@@ -234,8 +245,7 @@ struct SyncSheetView: View {
 
     private func runningView(_ progress: SyncProgress) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(phaseLabel(progress.phase))
-                .font(.title3)
+            PodDetailHeading(title: phaseLabel(progress.phase), systemImage: "arrow.triangle.2.circlepath")
 
             let showsBar = progress.total > 0
                 && (progress.phase == .converting
@@ -267,7 +277,7 @@ struct SyncSheetView: View {
                     }
                 }
             } else {
-                ProgressView()
+                ProgressView().progressViewStyle(.linear)
             }
 
             if let detail = progress.detail, !detail.isEmpty {
@@ -288,8 +298,7 @@ struct SyncSheetView: View {
                     .foregroundStyle(.orange)
             }
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .podDetailCard()
     }
 
     /// Linear ETA: elapsed / completed gives seconds-per-track, multiply by
@@ -304,100 +313,88 @@ struct SyncSheetView: View {
 
     private func finishedView(_ outcome: SyncOutcome) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if outcome.cancelled {
-                Label("Sync cancelled", systemImage: "xmark.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(.orange)
-            } else {
-                Label("Sync complete", systemImage: "checkmark.seal.fill")
-                    .font(.title3)
-                    .foregroundStyle(.green)
+            TransferResultHeading(
+                title: outcome.cancelled ? "Sync cancelled" : "Sync complete",
+                systemImage: outcome.cancelled ? "xmark.circle.fill" : "checkmark.seal.fill",
+                tint: outcome.cancelled ? .orange : .green
+            )
+
+            TransferMetrics {
+                TransferMetric(title: "Added", count: outcome.added, systemImage: "plus", tint: .accentColor)
+                TransferMetric(title: "Removed", count: outcome.removed, systemImage: "minus", tint: .red)
+                TransferMetric(title: "Skipped (unchanged)", count: outcome.skipped, systemImage: "equal", tint: .secondary)
+                if outcome.failed > 0 {
+                    TransferMetric(title: "Failed", count: outcome.failed, systemImage: "exclamationmark.triangle", tint: .orange)
+                }
+                if outcome.convertedFailures > 0 {
+                    TransferMetric(title: "Conversion failures", count: outcome.convertedFailures, systemImage: "waveform", tint: .orange)
+                }
+                if outcome.genresUpdated > 0 {
+                    TransferMetric(title: "Genres updated", count: outcome.genresUpdated, systemImage: "tag", tint: .orange)
+                }
+                if outcome.artworkUpdated > 0 {
+                    TransferMetric(title: "Cover art updated", count: outcome.artworkUpdated, systemImage: "photo", tint: .orange)
+                }
+                if outcome.playlistsAdded > 0 {
+                    TransferMetric(title: "Playlists added", count: outcome.playlistsAdded, systemImage: "music.note.list", tint: .accentColor)
+                }
+                if outcome.playlistsUpdated > 0 {
+                    TransferMetric(title: "Playlists updated", count: outcome.playlistsUpdated, systemImage: "music.note.list", tint: .orange)
+                }
+                if outcome.playlistsRemoved > 0 {
+                    TransferMetric(title: "Playlists removed", count: outcome.playlistsRemoved, systemImage: "music.note.list", tint: .red)
+                }
             }
-            summaryRow("Added", count: outcome.added, color: .accentColor)
-            summaryRow("Removed", count: outcome.removed, color: .red)
-            summaryRow("Skipped (unchanged)", count: outcome.skipped, color: .secondary)
-            if outcome.failed > 0 {
-                summaryRow("Failed", count: outcome.failed, color: .orange)
+
+            if !outcome.cancelled, let notice = controller.rockWheelNotice {
+                Label(notice, systemImage: "tag")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
-            if outcome.convertedFailures > 0 {
-                summaryRow("Conversion failures", count: outcome.convertedFailures, color: .orange)
-            }
-            if outcome.artworkUpdated > 0 {
-                summaryRow("Cover art updated", count: outcome.artworkUpdated, color: .orange)
-            }
-            if outcome.playlistsAdded > 0 {
-                summaryRow("Playlists added", count: outcome.playlistsAdded, color: .accentColor)
-            }
-            if outcome.playlistsUpdated > 0 {
-                summaryRow("Playlists updated", count: outcome.playlistsUpdated, color: .orange)
-            }
-            if outcome.playlistsRemoved > 0 {
-                summaryRow("Playlists removed", count: outcome.playlistsRemoved, color: .red)
-            }
-            Divider()
-            Text("\(outcome.totalOnDevice) tracks now on the iPod.")
+            Label("\(outcome.totalOnDevice) tracks now on the iPod.", systemImage: "ipod")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func failedView(_ msg: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Sync failed", systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-                .font(.title3)
+            TransferResultHeading(title: "Sync failed", systemImage: "exclamationmark.triangle.fill", tint: .orange)
             Text(msg)
                 .textSelection(.enabled)
-                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func summaryRow(_ label: String, count: Int, bytes: UInt64? = nil, color: Color) -> some View {
-        HStack {
-            Circle().fill(color).frame(width: 8, height: 8)
-            Text(label).frame(width: 200, alignment: .leading)
-            Text("\(count)").monospacedDigit().fontWeight(.medium)
-            Spacer()
-            if let bytes, bytes > 0 {
-                Text(byteCount(bytes))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .font(.callout)
-            }
-        }
+        .podDetailCard()
     }
 
     private var footer: some View {
-        HStack {
+        HStack(spacing: 8) {
             Spacer()
             switch engine.state {
             case .idle, .planning:
                 Button("Cancel") { close() }
                     .keyboardShortcut(.cancelAction)
+                    .podCapsuleButton()
             case .planned(let plan):
                 Button("Cancel") { close() }
                     .keyboardShortcut(.cancelAction)
+                    .podCapsuleButton()
                 Button(plan.hasWork ? "Sync" : "Sync Anyway") { onCommit() }
                     .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+                    .podCapsuleButton(prominent: true)
             case .running:
                 Button(engine.isCancelling ? "Cancelling…" : "Cancel") {
                     engine.cancel()
                 }
                 .disabled(engine.isCancelling)
                 .keyboardShortcut(.cancelAction)
+                .podCapsuleButton()
             case .finished, .failed:
                 Button("Done") { close() }
                     .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+                    .podCapsuleButton(prominent: true)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
     }
 
     private func close() {
@@ -415,10 +412,6 @@ struct SyncSheetView: View {
         case .saving: "Saving database…"
         }
     }
-}
-
-private func byteCount(_ bytes: UInt64) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file)
 }
 
 private func formatDuration(_ seconds: TimeInterval) -> String {

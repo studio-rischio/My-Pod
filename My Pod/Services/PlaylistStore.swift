@@ -85,7 +85,8 @@ final class PlaylistStore {
         Self.migrateGlobalSelectionIfNeeded()
         let stored = UserDefaults.standard.string(forKey: Self.directoryKey)
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
-        self.directory = directory ?? stored ?? Self.defaultDirectory
+        let fixtureDirectory = PlaylistFixture.root?.appendingPathComponent("Playlists", isDirectory: true)
+        self.directory = directory ?? fixtureDirectory ?? stored ?? Self.defaultDirectory
         // `object(forKey:)` rather than `bool(forKey:)` so a fresh install
         // (never set) defaults to on while an explicit false is honoured.
         self.autoSelectNewPlaylists = defaults.object(forKey: autoSelectKey) as? Bool ?? true
@@ -354,10 +355,10 @@ final class PlaylistStore {
         return playlist
     }
 
-    func delete(id: UUID) {
+    func delete(id: UUID) throws {
         guard let idx = playlists.firstIndex(where: { $0.id == id }) else { return }
         let playlist = playlists[idx]
-        try? FileManager.default.removeItem(at: playlist.fileURL)
+        try FileManager.default.trashItem(at: playlist.fileURL, resultingItemURL: nil)
         playlists.remove(at: idx)
         pruneSelection()
         recomputeNew()

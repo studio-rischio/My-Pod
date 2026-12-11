@@ -16,33 +16,38 @@ struct ConversionCeilingPicker: View {
     /// default. Used in the headline and the confirmation.
     let subject: String
     let current: ConversionCeiling
+    let showsHeading: Bool
     let onChange: (ConversionCeiling) -> Void
 
-    /// What the picker shows. Only written back once the user has confirmed, so
-    /// cancelling a change snaps the radio button back.
-    @State private var selection: ConversionCeiling
     /// The change awaiting confirmation, if any.
     @State private var proposed: ConversionCeiling?
 
-    init(subject: String, current: ConversionCeiling, onChange: @escaping (ConversionCeiling) -> Void) {
+    init(
+        subject: String,
+        current: ConversionCeiling,
+        showsHeading: Bool = true,
+        onChange: @escaping (ConversionCeiling) -> Void
+    ) {
         self.subject = subject
         self.current = current
+        self.showsHeading = showsHeading
         self.onChange = onChange
-        _selection = State(initialValue: current)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Quality ceiling")
-                    .font(.headline)
+                if showsHeading {
+                    Text("Quality ceiling")
+                        .font(.headline)
+                }
 
                 Text("Click-wheel iPods play a narrower range of audio than their specs suggest, and give no error when a file is out of range — the track just skips. Music above this limit is converted down to it. Music below it is left exactly as it is.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                Picker("", selection: $selection) {
+                Picker("", selection: selection) {
                     ForEach(ConversionCeiling.allCases) { option in
                         Text(option.title).tag(option)
                     }
@@ -50,14 +55,14 @@ struct ConversionCeilingPicker: View {
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
 
-                Text(selection.detail)
+                Text(current.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if selection != .aac44 {
+            if current != .aac44 {
                 Label(
                     "If tracks start skipping or refusing to play, drop back to 44.1 kHz AAC and sync again. 96 and 192 kHz music is converted whatever you pick — those don't play on any click-wheel iPod.",
                     systemImage: "exclamationmark.triangle"
@@ -70,23 +75,12 @@ struct ConversionCeilingPicker: View {
             Divider()
 
             Label(
-                "\(selection.sizeNote) Each iPod keeps its own setting, and converted music is kept separately for each one in use. Your original music is never touched.",
+                "\(current.sizeNote) Each iPod keeps its own setting, and converted music is kept separately for each one in use. Your original music is never touched.",
                 systemImage: "info.circle"
             )
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
-        }
-        .onChange(of: current) { _, new in
-            // Somewhere else changed it — a different iPod was plugged in, or
-            // Settings moved the default. Follow, don't argue.
-            if proposed == nil { selection = new }
-        }
-        .onChange(of: selection) { old, new in
-            guard new != current else { return }
-            proposed = new
-            // Snap back for now; `apply` puts it where it belongs on confirm.
-            selection = old
         }
         .confirmationDialog(
             "Change \(subject) to \(proposed?.title ?? "")?",
@@ -100,10 +94,18 @@ struct ConversionCeilingPicker: View {
         }
     }
 
+    private var selection: Binding<ConversionCeiling> {
+        Binding(
+            get: { current },
+            set: { target in
+                if target != current { proposed = target }
+            }
+        )
+    }
+
     private func apply() {
         guard let target = proposed else { return }
         proposed = nil
-        selection = target
         onChange(target)
     }
 }

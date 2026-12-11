@@ -44,6 +44,13 @@ final class IPodController {
     private(set) var status: Status = .noIPod
     private(set) var deviceInfo: DeviceInfo?
     private(set) var storage: StorageBreakdown = .empty
+    private(set) var rockWheelNotice: String?
+
+    private struct RockWheelFollowUp {
+        var remaining: Int?
+    }
+
+    private var rockWheelFollowUps: [String: RockWheelFollowUp] = [:]
 
     /// Track list + free space of the connected iPod. `nil` when no device is
     /// attached — the Music tab treats that as "new-ness unknown" and stays
@@ -110,6 +117,7 @@ final class IPodController {
         self.storage = .empty
         self.snapshot = nil
         self.status = .noIPod
+        self.rockWheelNotice = nil
         Task { await device?.close() }
     }
 
@@ -122,10 +130,11 @@ final class IPodController {
         }
     }
 
-    private func openAndRefresh(device: IPodDevice, url: URL) async {
+    private func openAndRefresh(device: IPodDevice, url: URL, afterSuccessfulSync: Bool = false) async {
         do {
             try await device.open()
         } catch {
+            guard self.device === device else { return }
             Log.device.error("open failed at \(url.path): \(error.localizedDescription)")
             self.status = .error(error.localizedDescription)
             return
@@ -147,6 +156,10 @@ final class IPodController {
             freeBytes: breakdown.free,
             playlistNameKeys: Set(devicePlaylists.map { Playlist.nameKey($0.name) })
         )
+        if let info {
+            await refreshRockWheel(device: device, info: info, afterSuccessfulSync: afterSuccessfulSync)
+        }
+        guard self.device === device else { return }
         self.status = .ready
         if let info {
             Log.device.info("iPod ready: \(info.displayName) (\(info.modelName)), \(info.trackCount) tracks, \(info.playlistCount) playlists")
@@ -178,10 +191,42 @@ final class IPodController {
         }
     }
 
-    func refresh() {
+    func refresh(afterSuccessfulSync: Bool = false) {
         guard let device, let url = watcher.connectedIPod else { return }
         Task { [weak self] in
-            await self?.openAndRefresh(device: device, url: url)
+            await self?.openAndRefresh(device: device, url: url, afterSuccessfulSync: afterSuccessfulSync)
+        }
+    }
+
+    private func refreshRockWheel(device: IPodDevice, info: DeviceInfo, afterSuccessfulSync: Bool) async {
+        // A volume name alone can identify two different iPods.
+        guard let key = DeviceIdentity.identifiers(for: info, capacityBytes: 0)
+            .first(where: { !$0.hasPrefix(DeviceIdentity.namePrefix) }),
+              afterSuccessfulSync || rockWheelFollowUps[key] != nil else { return }
+        let previous = afterSuccessfulSync ? nil : rockWheelFollowUps[key]?.remaining
+        do {
+            let result = try await device.scheduleRockWheelGenres(previousCount: previous)
+            guard self.device === device else { return }
+            switch result {
+            case .unsupported, .complete:
+                rockWheelFollowUps[key] = nil
+                rockWheelNotice = nil
+            case .deferred:
+                rockWheelFollowUps[key] = RockWheelFollowUp(remaining: previous)
+                rockWheelNotice = "RockWheel library check will continue when you reconnect after Updating Library finishes."
+            case .scheduled(let count):
+                rockWheelFollowUps[key] = RockWheelFollowUp(remaining: count)
+                rockWheelNotice = "RockWheel genre refresh queued for \(count) tracks. Eject and restart into RockWheel, then reconnect to check the result."
+                Log.device.info("RockWheel genre refresh pending for \(count) tracks")
+            case .stalled:
+                rockWheelFollowUps[key] = nil
+                rockWheelNotice = "RockWheel did not fill any more genres. Automatic retries stopped."
+            }
+        } catch {
+            guard self.device === device else { return }
+            rockWheelFollowUps[key] = nil
+            rockWheelNotice = "Couldn’t queue the RockWheel genre refresh."
+            Log.device.warning("RockWheel genre refresh failed: \(error.localizedDescription)")
         }
     }
 

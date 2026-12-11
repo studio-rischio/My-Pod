@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Walks a Plex-structured root (`Root/<Artist>/<Album>/<Track>`), groups files
@@ -12,23 +13,24 @@ nonisolated enum LibraryScanner {
     /// whether that's out of spec is decided per-iPod at the point of use — see
     /// `SourceFormat`. One scan therefore serves every connected device, and
     /// changing a quality setting no longer means walking the library again.
-    static func scan(root: URL) async -> MusicLibrary {
+    static func scan(root: URL, forRecent: Bool = false) async -> MusicLibrary {
         await Task.detached(priority: .userInitiated) {
-            await scanSync(root: root)
+            await scanSync(root: root, forRecent: forRecent)
         }.value
     }
 
-    private static func scanSync(root: URL) async -> MusicLibrary {
+    private static func scanSync(root: URL, forRecent: Bool) async -> MusicLibrary {
         let fm = FileManager.default
         var artists: [LibraryArtist] = []
         var totalTracks = 0
+        var issues: [String] = []
 
         guard let artistDirs = try? fm.contentsOfDirectory(
             at: root,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else {
-            return MusicLibrary(root: root, artists: [], totalTracks: 0, scannedAt: Date())
+            return MusicLibrary(root: root, artists: [], totalTracks: 0, scannedAt: Date(), scanIssues: ["Could not read \(root.path)."])
         }
 
         for artistURL in artistDirs.sorted(by: { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }) {
@@ -39,12 +41,16 @@ nonisolated enum LibraryScanner {
                 at: artistURL,
                 includingPropertiesForKeys: [.isDirectoryKey],
                 options: [.skipsHiddenFiles]
-            ) else { continue }
+            ) else {
+                issues.append("Could not read \(artistURL.path).")
+                continue
+            }
 
             var albums: [LibraryAlbum] = []
             for albumURL in albumDirs.sorted(by: { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }) {
                 guard isDirectory(albumURL), !shouldSkip(albumURL) else { continue }
-                let (albumName, tracks) = await scanAlbum(albumURL: albumURL, artist: artistName)
+                let (albumName, tracks, albumIssues) = await scanAlbum(albumURL: albumURL, artist: artistName, forRecent: forRecent)
+                issues.append(contentsOf: albumIssues)
                 guard !tracks.isEmpty else { continue }
                 albums.append(LibraryAlbum(
                     artist: artistName,
@@ -61,30 +67,51 @@ nonisolated enum LibraryScanner {
             }
         }
 
-        return MusicLibrary(root: root, artists: artists, totalTracks: totalTracks, scannedAt: Date())
+        return MusicLibrary(root: root, artists: artists, totalTracks: totalTracks, scannedAt: Date(), scanIssues: issues)
     }
 
-    private static func scanAlbum(albumURL: URL, artist: String) async -> (String, [LibraryTrack]) {
+    private static func scanAlbum(albumURL: URL, artist: String, forRecent: Bool) async -> (String, [LibraryTrack], [String]) {
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(
             at: albumURL,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-            options: [.skipsHiddenFiles]
-        ) else { return (albumURL.lastPathComponent, []) }
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .creationDateKey, .contentModificationDateKey]
+        ) else { return (albumURL.lastPathComponent, [], ["Could not read \(albumURL.path)."]) }
+
+        var issues: [String] = []
+        let playable = files.filter { url in
+            let name = url.lastPathComponent
+            if name.hasPrefix("."), url.pathExtension.lowercased() == "icloud",
+               AudioFormat.canSync(url.deletingPathExtension().pathExtension) {
+                issues.append("Download from iCloud: \(url.path)")
+                return false
+            }
+            guard !name.hasPrefix("."), AudioFormat.canSync(url.pathExtension) else { return false }
+            var info = stat()
+            guard stat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+                  info.st_size > 0, access(url.path, R_OK) == 0 else {
+                issues.append("Could not read \(url.path).")
+                return false
+            }
+            guard (info.st_flags & 0x40000000) == 0 else {
+                issues.append("Download from iCloud: \(url.path)")
+                return false
+            }
+            return true
+        }
 
         let folderName = albumURL.lastPathComponent
-        let albumName = await embeddedAlbumName(in: files) ?? folderName
+        let albumName = await embeddedAlbumName(in: playable) ?? folderName
         if albumName != folderName {
             Log.library.debug("album name from tag: \(folderName) → \(albumName)")
         }
         var tracks: [LibraryTrack] = []
-        for fileURL in files {
+        for fileURL in playable {
             let ext = fileURL.pathExtension
-            guard AudioFormat.canSync(ext) else { continue }
 
             let baseName = fileURL.deletingPathExtension().lastPathComponent
             let (trackNumber, title) = parseFilename(baseName)
-            let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { UInt64($0) } ?? 0
+            let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey])
+            let size = UInt64(values?.fileSize ?? 0)
 
             // The extension can't see inside the container: a 24-bit/96 kHz
             // ALAC and a 256k AAC are both `.m4a`. Probe the ones that could
@@ -110,6 +137,14 @@ nonisolated enum LibraryScanner {
                 Log.library.debug("out of spec at 44.1 kHz AAC: \(fileURL.lastPathComponent) — \(probe.summary)")
             }
 
+            if forRecent, format.durationMS <= 0 {
+                format.durationMS = await AudioMetadataReader.read(fileURL).durationMS
+                if format.durationMS <= 0, !format.alwaysConverts || ext.lowercased() == "flac" {
+                    issues.append("Could not read audio: \(fileURL.path)")
+                    continue
+                }
+            }
+
             tracks.append(LibraryTrack(
                 id: fileURL,
                 artist: artist,
@@ -118,6 +153,7 @@ nonisolated enum LibraryScanner {
                 title: title,
                 fileExtension: ext.lowercased(),
                 sizeBytes: size,
+                fileDate: values?.creationDate ?? values?.contentModificationDate,
                 format: format
             ))
         }
@@ -132,7 +168,7 @@ nonisolated enum LibraryScanner {
                 return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
             }
         }
-        return (albumName, tracks)
+        return (albumName, tracks, issues)
     }
 
     /// Sample the first two playable files in filename order. Their album tags

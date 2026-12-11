@@ -15,6 +15,7 @@ final class VolumeWatcher {
     var onChange: ((URL?) -> Void)?
 
     init() {
+        if PlaylistFixture.root != nil { return }
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(
             forName: NSWorkspace.didMountNotification,
@@ -56,6 +57,7 @@ final class VolumeWatcher {
     }
 
     func rescan() {
+        if PlaylistFixture.root != nil { return }
         let fm = FileManager.default
         guard let volumes = fm.mountedVolumeURLs(
             includingResourceValuesForKeys: nil,

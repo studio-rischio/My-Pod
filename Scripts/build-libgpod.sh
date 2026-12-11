@@ -32,7 +32,7 @@
 #   ./Scripts/build-libgpod.sh clean               # remove build output
 #
 # Prerequisites (Homebrew):
-#   brew install autoconf automake libtool gtk-doc intltool glib pkg-config
+#   brew install autoconf automake libtool gtk-doc intltool glib libplist gdk-pixbuf pkg-config
 #
 # Cross-compiling to x86_64 additionally needs the staged Intel libraries; this
 # script invokes Scripts/fetch-intel-deps.sh itself when they're missing.
@@ -48,6 +48,19 @@ INTEL_PREFIX="$ROOT/Vendor/intel-deps"
 
 HOST_ARCH="$(uname -m)"
 ARCHS="${ARCHS:-$HOST_ARCH}"
+
+DEPS_PREFIX="${GPOD_DEPS_PREFIX:-}"
+ARCHIVE_SOURCE="$LIBGPOD_A.source"
+source_key=local
+if [ -n "$DEPS_PREFIX" ]; then
+    if [ ! -f "$DEPS_PREFIX/.staged-sonoma" ]; then
+        printf 'Missing Sonoma dependency stamp in %s\n' "$DEPS_PREFIX" >&2
+        exit 1
+    fi
+    source_key="$(shasum -a 256 "$DEPS_PREFIX/.staged-sonoma" | awk '{print $1}')"
+fi
+source_key="$(shasum -a 256 "$LIBGPOD_DIR"/src/*.{c,h} "$LIBGPOD_DIR/configure.ac" "$LIBGPOD_DIR/src/Makefile.am" | { cat; printf '%s\n' "$source_key"; } | shasum -a 256 | awk '{print $1}')"
+ARCH_CACHE="$ARCH_CACHE/$source_key"
 
 # Matches the app's MACOSX_DEPLOYMENT_TARGET. Without it these objects are built
 # for whatever macOS is running, and linking them into an app that targets
@@ -70,7 +83,7 @@ fail() { printf "${RED}Error:${NC} %s\n" "$1" >&2; exit 1; }
 # db-artwork-writer.c and ithumb-writer.c all fail on -Wcast-align alone).
 # We consume libgpod rather than develop it, so its warnings shouldn't be
 # errors here.
-CONFIGURE_FLAGS=(--disable-udev --disable-pygobject --disable-more-warnings)
+CONFIGURE_FLAGS=(--disable-shared --enable-static --disable-udev --disable-pygobject --disable-more-warnings)
 
 case "${1:-build}" in
     clean)
@@ -97,7 +110,7 @@ case "${1:-build}" in
 esac
 
 # Already done if the existing archive covers every requested architecture.
-if [ -f "$LIBGPOD_A" ]; then
+if [ -f "$LIBGPOD_A" ] && [ -f "$ARCHIVE_SOURCE" ] && [ "$(cat "$ARCHIVE_SOURCE")" = "$source_key" ]; then
     present="$(lipo -archs "$LIBGPOD_A" 2>/dev/null || echo '')"
     missing=""
     for arch in $ARCHS; do
@@ -114,7 +127,16 @@ fi
 
 step "Checking prerequisites..."
 command -v pkg-config >/dev/null 2>&1 || fail "pkg-config not found. Install with: brew install pkg-config"
-pkg-config --exists glib-2.0 || fail "glib-2.0 not found. Install with: brew install glib"
+for arch in $ARCHS; do
+    if [ "$arch" = "$HOST_ARCH" ] && [ -z "$DEPS_PREFIX" ]; then
+        for requirement in 'glib-2.0:glib' 'libplist-2.0:libplist' 'gdk-pixbuf-2.0:gdk-pixbuf'; do
+            module="${requirement%%:*}"
+            formula="${requirement#*:}"
+            pkg-config --exists "$module" || fail "$module not found. Install with: brew install $formula"
+        done
+        break
+    fi
+done
 
 # Only ./configure needs the autotools; once it exists a plain checkout can
 # rebuild without them.
@@ -154,20 +176,20 @@ build_one_arch() {
     pushd "$LIBGPOD_DIR" >/dev/null
     make distclean >/dev/null 2>&1 || true
 
-    if [ "$arch" = "$HOST_ARCH" ]; then
+    local prefix="$DEPS_PREFIX"
+    local host_options=()
+    if [ "$arch" != "$HOST_ARCH" ]; then
+        prefix="${prefix:-$INTEL_PREFIX}"
+        host_options=(--host="$arch-apple-darwin" --build="$HOST_ARCH-apple-darwin")
+    fi
+    if [ -n "$prefix" ]; then
+        PKG_CONFIG_PATH="$prefix/lib/pkgconfig" \
+        PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig" \
+        CC="clang -arch $arch -mmacosx-version-min=$MIN_MACOS" \
+            ./configure "${host_options[@]}" "${CONFIGURE_FLAGS[@]}" >/dev/null
+    else
         CC="clang -arch $arch -mmacosx-version-min=$MIN_MACOS" \
             ./configure "${CONFIGURE_FLAGS[@]}" >/dev/null
-    else
-        # Cross-compiling. PKG_CONFIG_LIBDIR (not just PKG_CONFIG_PATH) so a
-        # miss in the staged prefix fails loudly instead of silently resolving
-        # against the host's arm64 Homebrew and linking the wrong architecture.
-        PKG_CONFIG_PATH="$INTEL_PREFIX/lib/pkgconfig" \
-        PKG_CONFIG_LIBDIR="$INTEL_PREFIX/lib/pkgconfig" \
-        CC="clang -arch $arch -mmacosx-version-min=$MIN_MACOS" \
-            ./configure \
-                --host="$arch-apple-darwin" \
-                --build="$HOST_ARCH-apple-darwin" \
-                "${CONFIGURE_FLAGS[@]}" >/dev/null
     fi
 
     # Artwork is optional in libgpod and its absence is only a warning, but the
@@ -178,7 +200,9 @@ build_one_arch() {
         || fail "libgpod configured without gdk-pixbuf for $arch — artwork would be silently dropped."
 
     step "Building libgpod for $arch..."
-    make -j"$(sysctl -n hw.ncpu 2>/dev/null || echo 4)" >/dev/null
+    # The app only links the static archive. Skip libgpod's tools, tests,
+    # and shared-library link.
+    make -C src -j"$(sysctl -n hw.ncpu 2>/dev/null || echo 4)" libgpod.la >/dev/null
 
     [ -f "src/.libs/libgpod.a" ] || fail "Build finished but src/.libs/libgpod.a was not produced for $arch."
     local got
@@ -191,7 +215,7 @@ build_one_arch() {
 }
 
 for arch in $ARCHS; do
-    if [ "$arch" != "$HOST_ARCH" ] && [ ! -f "$INTEL_PREFIX/.staged" ]; then
+    if [ "$arch" != "$HOST_ARCH" ] && [ ! -f "$INTEL_PREFIX/.staged-sonoma" ]; then
         step "Staging $arch dependencies first..."
         "$ROOT/Scripts/fetch-intel-deps.sh"
     fi
@@ -213,3 +237,5 @@ fi
 
 [ -f "$LIBGPOD_A" ] || fail "Build finished but $LIBGPOD_A was not produced."
 step "Built: $LIBGPOD_A [$(lipo -archs "$LIBGPOD_A")]"
+
+printf '%s\n' "$source_key" > "$ARCHIVE_SOURCE"

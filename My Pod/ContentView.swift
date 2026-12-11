@@ -35,10 +35,12 @@ struct ContentView: View {
                 status: controller.status,
                 capacityBytes: controller.effectiveCapacityBytes,
                 hasNonStockDrive: controller.hasNonStockDrive,
+                rockWheelNotice: controller.rockWheelNotice,
                 profile: profileStore.active,
                 onEject: { controller.eject() },
                 onIdentify: { showIdentifySheet = true }
             )
+            .fixedSize(horizontal: false, vertical: true)
             MainTabView(
                 controller: controller,
                 libraryStore: libraryStore,
@@ -53,6 +55,7 @@ struct ContentView: View {
                 syncTitle: "Sync",
                 onSync: startSync
             )
+            .fixedSize(horizontal: false, vertical: true)
         }
         .frame(minWidth: 880, minHeight: 600)
         // "New" means "not on the iPod", so the library store needs the
@@ -85,7 +88,7 @@ struct ContentView: View {
         .onChange(of: playlistStore.selectedNameKeys, initial: true) { _, _ in
             pushPlaylistSelection()
         }
-        .onChange(of: playlistStore.playlists.map(\.id)) { _, _ in
+        .onChange(of: playlistStore.playlists) { _, _ in
             pushPlaylistSelection()
         }
         .onChange(of: libraryStore.libraryRoot) { _, _ in
@@ -99,7 +102,7 @@ struct ContentView: View {
             profileStore.collectUnusedCaches(libraryRoot: libraryStore.libraryRoot)
         }
         .sheet(isPresented: $showSyncSheet) {
-            SyncSheetView(engine: syncEngine, onCommit: commitSync)
+            SyncSheetView(engine: syncEngine, controller: controller, onCommit: commitSync)
         }
         // Same shell as the sync sheet, deliberately: committing a change to
         // the iPod should look and feel identical whichever mode produced it.
@@ -191,11 +194,15 @@ struct ContentView: View {
             await syncEngine.execute(
                 plan: plan,
                 libraryRoot: root,
-                playlists: playlistsToSync,
                 device: device
             )
-            // Refresh device info + storage so the bottom bar reflects the new totals.
-            controller.refresh()
+            if case .finished(let outcome) = syncEngine.state,
+               !outcome.cancelled, outcome.failed == 0, outcome.convertedFailures == 0,
+               controller.device === device {
+                controller.refresh(afterSuccessfulSync: true)
+            } else {
+                controller.refresh()
+            }
         }
     }
 }

@@ -79,6 +79,8 @@ struct SyncPlan: Sendable, Equatable {
     /// device holds, or that were queued by hand. Unrelated to `toAdd` — those
     /// get their artwork attached during the add itself.
     var artworkUpdates: [ArtworkUpdate] = []
+    /// Genres to fill on tracks already present on the iPod, keyed by track ID.
+    var genreUpdates: [UInt32: String] = [:]
 
     var toAddCount: Int { toAdd.count }
     var toRemoveCount: Int { toRemove.count }
@@ -93,7 +95,7 @@ struct SyncPlan: Sendable, Equatable {
 
     var hasWork: Bool {
         !toAdd.isEmpty || !toRemove.isEmpty || !pendingConversion.isEmpty
-            || !changedPlaylists.isEmpty || !artworkUpdates.isEmpty
+            || !changedPlaylists.isEmpty || !artworkUpdates.isEmpty || !genreUpdates.isEmpty
     }
 }
 
@@ -193,6 +195,7 @@ struct SyncOutcome: Sendable, Equatable {
     var playlistsUpdated: Int = 0
     /// Albums whose cover art was refreshed on tracks the iPod already had.
     var artworkUpdated: Int = 0
+    var genresUpdated: Int = 0
 }
 
 enum SyncState: Equatable, Sendable {

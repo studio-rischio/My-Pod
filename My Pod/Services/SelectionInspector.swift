@@ -27,7 +27,7 @@ nonisolated struct SelectionStats: Sendable, Equatable {
     /// which is different from zero, and worth not claiming.
     var onIPod: Int?
 
-    var checked = 0
+    var trackPaths: Set<String> = []
 
     var pendingConversion: Int { needConversion - converted }
 }
@@ -39,7 +39,6 @@ nonisolated struct TrackDetail: Sendable, Equatable {
     var convertedBytes: UInt64?
     var deliveredBytes: UInt64
     var isOnIPod: Bool?
-    var isChecked: Bool
     /// What this track becomes on the device. Carried rather than inferred: the
     /// answer depends on the quality ceiling *and* on whether the source is
     /// lossless, and the view has no business knowing either rule.
@@ -60,7 +59,6 @@ nonisolated enum SelectionInspector: Sendable {
         tracks: [LibraryTrack],
         artists: Int,
         albums: Int,
-        checkedPaths: Set<String>,
         iPodKeys: Set<TrackKey>?,
         conversion: ConversionService
     ) async -> SelectionStats {
@@ -70,7 +68,7 @@ nonisolated enum SelectionInspector: Sendable {
             for track in tracks {
                 out.sourceBytes &+= track.sizeBytes
                 out.deliveredBytes &+= conversion.estimatedIPodBytes(for: track)
-                if checkedPaths.contains(track.url.path) { out.checked += 1 }
+                out.trackPaths.insert(track.url.path)
                 if let keys = iPodKeys, keys.contains(TrackKey(library: track)) { onIPod += 1 }
                 guard conversion.needsConversion(track) else { continue }
                 out.needConversion += 1
@@ -88,7 +86,6 @@ nonisolated enum SelectionInspector: Sendable {
 
     static func detail(
         for track: LibraryTrack,
-        checkedPaths: Set<String>,
         iPodKeys: Set<TrackKey>?,
         conversion: ConversionService
     ) async -> TrackDetail {
@@ -97,7 +94,6 @@ nonisolated enum SelectionInspector: Sendable {
                 track: track,
                 deliveredBytes: conversion.estimatedIPodBytes(for: track),
                 isOnIPod: iPodKeys.map { $0.contains(TrackKey(library: track)) },
-                isChecked: checkedPaths.contains(track.url.path),
                 targetFormat: conversion.targetFormatDescription(for: track)
             )
             guard conversion.needsConversion(track) else { return detail }

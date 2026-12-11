@@ -19,7 +19,7 @@ Apple removed iPod support from macOS years ago. My Pod puts a modern SwiftUI in
 - **Identifying a restored iPod** — an iPod restored by Finder, or by Windows, arrives without the small file recording which model it is, and nothing modern puts it back. libgpod then can't tell what size thumbnails the device wants and writes **no album art at all** — silently, while the sync reports success. My Pod says so rather than looking clean, and **Identify iPod…** writes the file for you: pick the generation, then the colour and size. Album art already on the device is repaired too, and **General ▸ Album art ▸ Send All Again** re-sends every cover on demand.
 - **Check for updates** — My Pod ▸ Check for Updates… asks GitHub whether there's a newer release and shows what's in it, with a link to the download page. Nothing is downloaded or installed for you.
 - **Nothing leaves your machine unless you ask** — two features use the network, the artwork search and the update check, and both only when you press the button. Nothing is sent at launch, on a timer, while scanning, or during a sync. There is no analytics, no telemetry, and no automatic update check.
-- **Playlists** — read from a folder of plain `.m3u` files. Checking a playlist syncs the tracks it contains, so you can put music on the iPod by playlist alone.
+- **Playlists** — create and edit local playlists, or read existing `.m3u` and `.m3u8` files. Checking a playlist syncs the tracks it contains, so you can put music on the iPod by playlist alone.
 - **Capacity checking** — the storage bar previews what a sync will add and free before you run it, and a sync that wouldn't fit is refused with the shortfall named rather than failing partway through.
 - **Dock progress** — sync progress is drawn onto the app icon, so you can start a sync and switch away.
 
@@ -57,9 +57,13 @@ Sync runs in phases, each with its own progress and a working cancel. Cancelling
 
 ### Playlists
 
-Read from a folder of plain `.m3u` files (`~/Music/MyPodPlaylists/` unless you point it elsewhere), so anything can read or write them. Checking one syncs both the playlist and the tracks it references — you don't have to check those tracks separately in the Music tab.
+My Pod reads `.m3u` and `.m3u8` files from `~/Music/MyPodPlaylists/` unless you choose a different folder. Checking a playlist also selects the tracks it references for sync.
 
-Playlists are authored outside My Pod for now: build them in Finder, a text editor, or any music app that writes `.m3u`, then hit Refresh. An in-app editor will come back once it can pull tracks across from the library.
+In the Playlists tab, click **New Playlist** or right-click a playlist and choose **Edit Playlist…**. **Delete Playlist…** in the same menu moves the playlist file to the Trash. Search and select songs from the library, add them to the draft, and reorder or relink entries before saving. Changing the name of an existing playlist saves a copy. **Import Playlist…** resolves relative paths against the imported file's folder. Existing My Pod playlists keep resolving relative paths against the library root. Saves that replace a file first create a backup.
+
+Click **Detect Recent Add** to preview five playlists based on each track's filesystem creation date, falling back to modification time. The latest available track date anchors This Week, This Month, Last 3 Months, Last 6 Months, and This Year. One song can appear in several periods. Review the counts and any scan issues before updating the files.
+
+Run `bash Scripts/test-playlists.sh` to check playlist parsing, writing, and Recent dates with generated fixtures in a temporary directory.
 
 ![The Playlists tab, showing three .m3u playlists with checkboxes and dots marking the two not yet on the iPod](docs/screenshots/08-playlists.webp)
 
@@ -113,7 +117,7 @@ These are for building from source; the release download needs none of them.
 Install the C dependencies:
 
 ```bash
-brew install glib pkg-config
+brew install glib libplist gdk-pixbuf pkg-config
 ```
 
 The first build also generates libgpod's `configure` script, which needs the autotools. These aren't required for subsequent builds:
@@ -134,13 +138,16 @@ cd My-Pod
 
 You can also open `My Pod.xcodeproj` and build normally; a run-script phase builds libgpod if it's missing.
 
-### Building for Intel
+### Building a macOS 14 release
 
 ```bash
-ARCH=x86_64 ./build.sh build
+CONFIG=Release ./build.sh build                 # Apple silicon on an Apple silicon Mac
+ARCH=x86_64 CONFIG=Release ./build.sh build     # Intel, including from Apple silicon
 ```
 
-This works from an Apple silicon Mac. Homebrew there installs arm64-only libraries, so the Intel build can't use them — instead `Scripts/fetch-intel-deps.sh` downloads Homebrew's last x86_64 bottles into `Vendor/intel-deps/` and libgpod is cross-compiled against those. `build.sh` runs it for you. The result lands in `build-x86_64/` rather than `build/`, so both architectures can coexist.
+Release builds use the Sonoma bottles pinned in `Config/sonoma-bottles.tsv`. The build script verifies their SHA-256 digests, stages them under `Vendor/`, and bundles the required libraries into the app. It checks the signature, architecture, macOS 14 minimum version, and runtime library paths before reporting success. The results are in `build/` or `build-x86_64/` when cross-compiling.
+
+Use the build script to produce a distributable Release. A build launched directly from Xcode uses the local development settings.
 
 ## Project layout
 
@@ -205,7 +212,7 @@ Built on [libgpod](https://gitlab.gnome.org/Archive/libgpod), which does the rea
 
 This project was built with heavy use of [Claude Code](https://claude.com/claude-code), Anthropic's AI coding assistant. Commits it contributed to carry a `Co-Authored-By` trailer, so the record is in the git history rather than only here.
 
-What that does and doesn't mean: the architecture, the hardware constraints the app works around, and the decision about what actually ships are human calls. There is no automated test suite in this repository — verification is done by building the app and syncing to real click-wheel iPods, and that's how every release is checked before it goes out.
+What that does and doesn't mean: the architecture, the hardware constraints the app works around, and the decision about what actually ships are human calls. The playlist checks use synthetic files. Hardware verification still requires building the app and syncing to real click-wheel iPods.
 
 This section exists because people asked. If you're running software on hardware you care about, it's fair to know how it was made.
 

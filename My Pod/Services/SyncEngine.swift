@@ -11,6 +11,9 @@ final class SyncEngine {
     /// Starts at the default profile's ceiling purely so it's never nil.
     private(set) var conversionService = ConversionService(ceiling: .current)
     private var cancelRequested = false
+    private var plannedPlaylists: [Playlist] = []
+    private var plannedRoot: URL?
+    private var plannedDevice: IPodDevice?
 
     /// Phase weighting for the run in flight, derived from its plan. Only the
     /// Dock bar uses it — the in-app sheet shows real per-phase counts.
@@ -32,6 +35,9 @@ final class SyncEngine {
 
     func reset() {
         state = .idle
+        plannedRoot = nil
+        plannedDevice = nil
+        plannedPlaylists = []
         cancelRequested = false
         phaseWeights = nil
     }
@@ -87,8 +93,12 @@ final class SyncEngine {
             return
         }
 
+        guard library.scanIssues.isEmpty else {
+            state = .failed("The library scan skipped \(library.scanIssues.count) item(s). Make sure the files are readable and downloaded, then rescan before syncing.")
+            return
+        }
         let profile = DeviceProfileStore.shared.active
-        let plan = Self.computePlan(
+        let plan = await Self.computePlan(
             libraryRoot: libraryRoot,
             library: library,
             selectedPaths: selectedPaths,
@@ -110,6 +120,9 @@ final class SyncEngine {
 
         Log.sync.info("plan: +\(plan.toAddCount) -\(plan.toRemoveCount), \(plan.unchangedCount) unchanged, \(plan.pendingConversion.count) need convert, \(plan.artworkUpdates.count) artwork")
         Log.playlist.info("plan: playlists +\(plan.playlists(.added).count) -\(plan.playlists(.removed).count) ~\(plan.playlists(.modified).count), \(plan.playlists(.unchanged).count) unchanged")
+        plannedRoot = libraryRoot
+        plannedDevice = device
+        plannedPlaylists = playlists
         state = .planned(plan)
     }
 
@@ -175,7 +188,7 @@ final class SyncEngine {
         freeBytes: UInt64 = 0,
         artworkQueued: Set<String> = [],
         artworkSyncedAt: Date? = nil
-    ) -> SyncPlan {
+    ) async -> SyncPlan {
         // 1. path → LibraryTrack lookup. Keyed by `.path` to dodge URL
         // canonicalization differences between scan and persistence.
         var byPath: [String: LibraryTrack] = [:]
@@ -266,6 +279,21 @@ final class SyncEngine {
             changedSince: artworkSyncedAt
         )
 
+        // Fill missing genres only where the shared identity matches exactly
+        // one source and one device track.
+        var genreUpdates: [UInt32: String] = [:]
+        let deviceTracksByKey = Dictionary(grouping: iPodTracks) { TrackKey(ipod: $0) }
+        let sourcesByKey = Dictionary(grouping: byPath.values) { TrackKey(library: $0) }
+        for source in planned {
+            let key = TrackKey(plan: source)
+            guard sourcesByKey[key]?.count == 1,
+                  let matches = deviceTracksByKey[key], matches.count == 1,
+                  let track = matches.first,
+                  track.genre.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let genre = await AudioMetadataReader.genre(source.library.url) else { continue }
+            genreUpdates[track.id] = genre
+        }
+
         return SyncPlan(
             toAdd: toAdd,
             toRemove: toRemove,
@@ -277,7 +305,8 @@ final class SyncEngine {
             playlistCount: playlists.count,
             playlistKeysByPath: playlistKeysByPath,
             playlistChanges: playlistChanges,
-            artworkUpdates: artworkUpdates
+            artworkUpdates: artworkUpdates,
+            genreUpdates: genreUpdates
         )
     }
 
@@ -334,12 +363,13 @@ final class SyncEngine {
                 continue
             }
 
-            let oldKeys = Set(existing.trackIDs.compactMap { keysByTrackID[$0] })
+            let oldOrder = existing.trackIDs.compactMap { keysByTrackID[$0] }
+            let oldKeys = Set(oldOrder)
             let gained = newKeys.subtracting(oldKeys).count
             let lost = oldKeys.subtracting(newKeys).count
             changes.append(PlaylistChange(
                 name: playlist.name,
-                kind: (gained == 0 && lost == 0) ? .unchanged : .modified,
+                kind: oldOrder == resolved ? .unchanged : .modified,
                 entriesAdded: gained,
                 entriesRemoved: lost,
                 finalCount: resolved.count,
@@ -373,9 +403,27 @@ final class SyncEngine {
     func execute(
         plan: SyncPlan,
         libraryRoot: URL,
-        playlists: [Playlist],
         device: IPodDevice
     ) async {
+        guard plannedRoot == libraryRoot, plannedDevice === device else {
+            state = .failed("The library folder or iPod changed. Review a new sync plan.")
+            return
+        }
+        if !plan.hasWork, RockWheelGenreImport.supports(device.mountpoint) {
+            state = .finished(SyncOutcome(
+                added: 0, removed: 0, skipped: plan.unchangedCount, failed: 0,
+                convertedFailures: 0, totalOnDevice: await device.trackCount(), cancelled: false
+            ))
+            return
+        }
+        do {
+            try await device.checkDatabaseWrite()
+        } catch {
+            state = .failed(error.localizedDescription)
+            return
+        }
+
+        let playlists = plannedPlaylists
         Log.sync.info("execute started: +\(plan.toAddCount) -\(plan.toRemoveCount) convert=\(plan.pendingConversion.count)")
         cancelRequested = false
         // Ask once, up front. Every artwork count below is reported against
@@ -514,6 +562,7 @@ final class SyncEngine {
                         bitrate: props.bitrate,
                         sampleRate: props.sampleRate,
                         filetype: props.filetypeString,
+                        genre: await AudioMetadataReader.genre(planned.library.url),
                         artworkPath: coverURL?.path
                     )
                     added += 1
@@ -600,6 +649,7 @@ final class SyncEngine {
         // 6. Save.
         Log.sync.info("phase: saving (writing iTunesDB + rendering thumbnails)")
         state = .running(SyncProgress(phase: .saving, completed: 0, total: 1))
+        let genresUpdated = await device.fillMissingGenres(plan.genreUpdates)
         do {
             try await device.save()
         } catch {
@@ -628,7 +678,8 @@ final class SyncEngine {
             playlistsAdded: playlistOutcome.added,
             playlistsRemoved: playlistOutcome.removed,
             playlistsUpdated: playlistOutcome.updated,
-            artworkUpdated: artworkUpdated
+            artworkUpdated: artworkUpdated,
+            genresUpdated: genresUpdated
         ))
     }
 

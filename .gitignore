@@ -125,3 +125,5 @@ core/libgpod/po/stamp-it
 # Scripts/fetch-intel-deps.sh, reproducible from a clean checkout.
 Vendor/libgpod-arch/
 Vendor/intel-deps/
+
+Vendor/arm64-sonoma-deps/

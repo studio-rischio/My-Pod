@@ -18,27 +18,39 @@ nonisolated enum USBSerial {
     /// The serial number of the USB device backing `volume`, or nil if the
     /// volume isn't on USB or exposes no serial.
     static func forVolume(_ volume: URL) -> String? {
-        guard let bsdName = bsdName(of: volume) else { return nil }
+        withVolumeService(volume) { service in
+            guard let serial = property("USB Serial Number", from: service) as? String else { return nil }
+            let trimmed = serial.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+    }
 
+    /// Apple USB product ID for the device backing the mounted volume.
+    static func appleProductID(for volume: URL) -> Int? {
+        withVolumeService(volume) { service in
+            guard (property("idVendor", from: service) as? NSNumber)?.intValue == 0x05ac else { return nil }
+            return (property("idProduct", from: service) as? NSNumber)?.intValue
+        }
+    }
+
+    private static func withVolumeService<Value>(_ volume: URL, read: (io_service_t) -> Value?) -> Value? {
+        guard let bsdName = bsdName(of: volume) else { return nil }
         let matching = IOBSDNameMatching(kIOMainPortDefault, 0, bsdName)
         let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
         guard service != IO_OBJECT_NULL else { return nil }
         defer { IOObjectRelease(service) }
+        return read(service)
+    }
 
-        // Walk *up* the IOService plane rather than assuming a fixed depth:
-        // between the partition and the USB device sit the media, the block
-        // storage driver, the mass-storage class driver and the interface, and
-        // that chain is not the same on every Mac.
-        let property = IORegistryEntrySearchCFProperty(
+    private static func property(_ name: String, from service: io_service_t) -> CFTypeRef? {
+        // Walk up from the mounted media to find the USB device.
+        IORegistryEntrySearchCFProperty(
             service,
             kIOServicePlane,
-            "USB Serial Number" as CFString,
+            name as CFString,
             kCFAllocatorDefault,
             IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
         )
-        guard let serial = property as? String else { return nil }
-        let trimmed = serial.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// "disk24s3" for a volume mounted from /dev/disk24s3.

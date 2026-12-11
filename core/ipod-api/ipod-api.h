@@ -51,6 +51,7 @@ typedef struct {
     int supports_artwork;
     char *uuid;             /* Device UUID (may be NULL) */
     char *mountpoint;       /* Mount path */
+    const char *symbol_name; /* SF Symbol name, static storage */
 } IPodDeviceInfo;
 
 /* One row of libgpod's compiled-in model table, for letting a user identify an
@@ -114,6 +115,9 @@ typedef struct {
  * @return            Handle to iPod database, or NULL on failure
  */
 IPodDB *ipod_open(const char *mountpoint, char **error);
+IPodDB *ipod_open_read_only(const char *mountpoint, char **error);
+/* Returned path is freed with ipod_free_string. */
+char *ipod_music_directory(IPodDB *db);
 
 /**
  * Close an iPod database and free resources.
@@ -130,6 +134,7 @@ void ipod_close(IPodDB *db);
  * @return    Result with success status and error message if failed
  */
 IPodResult ipod_save(IPodDB *db);
+IPodResult ipod_check_database_write(IPodDB *db);
 
 /* ============================================================================
  * Device Information
@@ -233,6 +238,9 @@ IPodTrackInfo *ipod_get_track_at_index(IPodDB *db, int index);
  * @return          Track info (caller must free with ipod_free_track_info()), or NULL if not found
  */
 IPodTrackInfo *ipod_get_track_by_id(IPodDB *db, uint32_t track_id);
+
+/* Fill a missing genre in memory. Returns 1 only if the track changed. */
+int ipod_fill_track_genre(IPodDB *db, uint32_t track_id, const char *genre);
 
 /**
  * Free track info structure.

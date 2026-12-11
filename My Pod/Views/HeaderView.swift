@@ -8,6 +8,7 @@ struct HeaderView: View {
     /// that sees the model table and the mounted volume together.
     let capacityBytes: UInt64
     let hasNonStockDrive: Bool
+    let rockWheelNotice: String?
     /// Whose settings and selection the tabs below are editing.
     let profile: DeviceProfile
     let onEject: () -> Void
@@ -16,27 +17,44 @@ struct HeaderView: View {
     var body: some View {
         VStack(spacing: 0) {
             summaryRow
+            if let rockWheelNotice {
+                Label(rockWheelNotice, systemImage: "tag")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+            }
             if info?.needsIdentification == true {
                 identifyBanner
             }
         }
-        .background(.regularMaterial)
+        .background {
+            if #available(macOS 26, *) {
+                PodChromeTint()
+            } else {
+                Rectangle().fill(.regularMaterial)
+            }
+        }
         .overlay(alignment: .bottom) {
-            Divider()
+            if #unavailable(macOS 26) {
+                Divider()
+            }
         }
     }
 
     private var summaryRow: some View {
         HStack(alignment: .center, spacing: 16) {
-            Image(systemName: "ipod")
+            Image(systemName: status == .noIPod ? "cable.connector" : info?.symbolName ?? "ipod")
                 .resizable()
                 .scaledToFit()
                 .frame(width: 44, height: 44)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(info == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor.gradient))
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(primaryLine)
-                    .font(.title3)
+                    .font(.title2)
                     .fontWeight(.semibold)
                 Text(secondaryLine)
                     .font(.callout)
@@ -51,11 +69,12 @@ struct HeaderView: View {
                 } label: {
                     Label("Eject", systemImage: "eject.fill")
                 }
+                .podCapsuleButton()
                 .help("Unmount and eject the iPod")
             }
             statusBadge
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 24)
         .padding(.vertical, 12)
     }
 
@@ -79,8 +98,9 @@ struct HeaderView: View {
             }
             Spacer(minLength: 12)
             Button("Identify iPod…", action: onIdentify)
+                .podCapsuleButton()
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 24)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.orange.opacity(0.12))

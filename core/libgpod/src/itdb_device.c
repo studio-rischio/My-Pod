@@ -44,6 +44,7 @@
 #include <unistd.h>
 #endif
 #include <glib/gi18n-lib.h>
+#include <glib/gstdio.h>
 
 static const Itdb_IpodInfo ipod_info_table [] = {
     /* Handle idiots who hose their iPod file system, or lucky people
@@ -1214,7 +1215,7 @@ itdb_device_get_ipod_info (const Itdb_Device *device)
         const char *serial;
 
         serial = itdb_sysinfo_properties_get_serial_number (device->sysinfo_extended);
-        info = itdb_ipod_info_from_serial (serial);
+        info = serial ? itdb_ipod_info_from_serial (serial) : NULL;
         if (info != NULL) {
             return info;
         }
@@ -1904,6 +1905,55 @@ gboolean itdb_device_get_hex_uuid (const Itdb_Device *device, unsigned char uuid
     return (result == 0);
 }
 
+/* Some Photos report DBVersion 19 even though their existing database
+ * uses the native unsigned format. Require both pieces of evidence. */
+static gboolean photo_has_unsigned_database (const Itdb_Device *device)
+{
+    const Itdb_IpodInfo *info = itdb_device_get_ipod_info (device);
+    if (!info || info->ipod_generation != ITDB_IPOD_GENERATION_PHOTO ||
+        !device->mountpoint || device->byte_order == G_BIG_ENDIAN ||
+        itdb_device_supports_sqlite_db (device))
+        return FALSE;
+
+    /* The serial and model number must agree when both identify a model. */
+    gchar *model = itdb_device_get_sysinfo (device, "ModelNumStr");
+    const Itdb_IpodInfo *model_info = model ? get_ipod_info_from_model_number (model) : NULL;
+    g_free (model);
+    if (model_info && model_info->ipod_generation != ITDB_IPOD_GENERATION_PHOTO)
+        return FALSE;
+
+    gchar *path = itdb_get_itunescdb_path (device->mountpoint);
+    if (path) {
+        g_free (path);
+        return FALSE;
+    }
+
+    path = itdb_get_itunesdb_path (device->mountpoint);
+    if (!path)
+        return FALSE;
+    FILE *file = g_fopen (path, "rb");
+    g_free (path);
+    if (!file)
+        return FALSE;
+
+    unsigned char header[0x32];
+    struct stat st;
+    gboolean valid = fstat (fileno (file), &st) == 0 && S_ISREG (st.st_mode) &&
+                     fread (header, 1, sizeof (header), file) == sizeof (header);
+    fclose (file);
+    if (!valid || memcmp (header, "mhbd", 4) != 0 ||
+        header[0x30] != 0 || header[0x31] != 0)
+        return FALSE;
+
+    guint32 header_len, total_len;
+    memcpy (&header_len, header + 4, sizeof (header_len));
+    memcpy (&total_len, header + 8, sizeof (total_len));
+    header_len = GUINT32_FROM_LE (header_len);
+    total_len = GUINT32_FROM_LE (total_len);
+    return header_len >= sizeof (header) && total_len > header_len &&
+           (guint64)st.st_size == total_len;
+}
+
 ItdbChecksumType itdb_device_get_checksum_type (const Itdb_Device *device)
 {
 
@@ -1925,6 +1975,8 @@ ItdbChecksumType itdb_device_get_checksum_type (const Itdb_Device *device)
 		return ITDB_CHECKSUM_HASH72;
 	    case 5:
 		return ITDB_CHECKSUM_HASHAB;
+	    case 19:
+		return photo_has_unsigned_database (device) ? ITDB_CHECKSUM_NONE : ITDB_CHECKSUM_UNKNOWN;
 	    default:
 		return ITDB_CHECKSUM_UNKNOWN;
 	}
@@ -1997,7 +2049,8 @@ G_GNUC_INTERNAL gboolean itdb_device_write_checksum (Itdb_Device *device,
         case ITDB_CHECKSUM_HASHAB:
 	    return itdb_hashAB_write_hash (device, itdb_data, itdb_len, error);
 	case ITDB_CHECKSUM_UNKNOWN:
-            g_set_error (error, 0, -1, "Unsupported checksum type");
+            g_set_error_literal (error, ITDB_FILE_ERROR, ITDB_FILE_ERROR_ITDB_CORRUPT,
+                                 "Unsupported checksum type");
 	    return FALSE;
     }	
     g_assert_not_reached ();

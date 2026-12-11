@@ -3291,7 +3291,7 @@ static void error_no_control_dir (const gchar *mp, GError **error)
 
 
 static gboolean
-itdb_parse_internal (Itdb_iTunesDB *itdb, gboolean compressed, GError **error)
+itdb_parse_internal (Itdb_iTunesDB *itdb, gboolean compressed, gboolean read_only, GError **error)
 {
     FImport *fimp;
     gboolean success = FALSE;
@@ -3305,20 +3305,15 @@ itdb_parse_internal (Itdb_iTunesDB *itdb, gboolean compressed, GError **error)
 
     if (fimp->fcontents)
     {
-	itdb_hash72_extract_hash_info (fimp->itdb->device,
-				       (guchar *)fimp->fcontents->contents,
-				       fimp->fcontents->length);
-	if (!playcounts_init (fimp))
-	{
-	    g_warning ("Error parsing recent playcounts");
-	}
-	if (parse_fimp (fimp, compressed))
-	{
-	    if (read_OTG_playlists (fimp))
-	    {
-		success = TRUE;
-	    }
-	}
+        if (!read_only) {
+            itdb_hash72_extract_hash_info (fimp->itdb->device,
+                                           (guchar *)fimp->fcontents->contents,
+                                           fimp->fcontents->length);
+            if (!playcounts_init (fimp))
+                g_warning ("Error parsing recent playcounts");
+        }
+        success = parse_fimp (fimp, compressed) &&
+                  (read_only || read_OTG_playlists (fimp));
     }
 
     if (fimp->error)
@@ -3341,7 +3336,7 @@ itdb_parse_internal (Itdb_iTunesDB *itdb, gboolean compressed, GError **error)
  * point. If non-NULL, the #Itdb_iTunesDB is to be freed with itdb_free() when
  * it's no longer needed
  */
-Itdb_iTunesDB *itdb_parse (const gchar *mp, GError **error)
+static Itdb_iTunesDB *itdb_parse_mount (const gchar *mp, gboolean read_only, GError **error)
 {
     gchar *filename;
     Itdb_iTunesDB *itdb = NULL;
@@ -3363,7 +3358,7 @@ Itdb_iTunesDB *itdb_parse (const gchar *mp, GError **error)
 
 	    itdb_set_mountpoint (itdb, mp);
 	    itdb->filename = g_strdup (filename);
-	    success = itdb_parse_internal (itdb, compressed, error);
+	    success = itdb_parse_internal (itdb, compressed, read_only, error);
 	    if (success)
 	    {
 		/* We don't test the return value of ipod_parse_artwork_db
@@ -3387,7 +3382,8 @@ Itdb_iTunesDB *itdb_parse (const gchar *mp, GError **error)
 		 * repositories may exist in the same directory, the names
 		 * should be modified by the repository name.
 		 */
-		ipod_parse_artwork_db (itdb);
+                if (!read_only)
+                    ipod_parse_artwork_db (itdb);
 	    }
 	    else
 	    {
@@ -3406,6 +3402,16 @@ Itdb_iTunesDB *itdb_parse (const gchar *mp, GError **error)
     }
     g_free (filename);
     return itdb;
+}
+
+Itdb_iTunesDB *itdb_parse (const gchar *mp, GError **error)
+{
+    return itdb_parse_mount (mp, FALSE, error);
+}
+
+Itdb_iTunesDB *itdb_parse_read_only (const gchar *mp, GError **error)
+{
+    return itdb_parse_mount (mp, TRUE, error);
 }
 
 /**
@@ -3430,7 +3436,7 @@ Itdb_iTunesDB *itdb_parse_file (const gchar *filename, GError **error)
     itdb = itdb_new ();
     itdb->filename = g_strdup (filename);
 
-    success = itdb_parse_internal (itdb, FALSE, error);
+    success = itdb_parse_internal (itdb, FALSE, FALSE, error);
     if (!success)
     {
 	itdb_free (itdb);

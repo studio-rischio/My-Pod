@@ -92,6 +92,9 @@ nonisolated enum CacheLocation: String, CaseIterable, Sendable {
 
     /// `~/Library/Application Support/My Pod/Converted`.
     static var appSupportRoot: URL {
+        if let fixture = PlaylistFixture.root {
+            return fixture.appendingPathComponent("Converted", isDirectory: true)
+        }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Application Support", isDirectory: true)

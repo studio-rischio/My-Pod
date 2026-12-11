@@ -1,15 +1,61 @@
 import SwiftUI
 
 struct SettingsView: View {
-    var body: some View {
-        TabView {
-            ConversionSettingsView()
-                .tabItem { Label("Conversion", systemImage: "waveform") }
-            CacheSettingsView()
-                .tabItem { Label("Cache", systemImage: "internaldrive") }
+    @State private var selection: Page = .conversion
+
+    private enum Page: String, CaseIterable {
+        case conversion = "Conversion"
+        case cache = "Cache"
+
+        var systemImage: String {
+            switch self {
+            case .conversion: "waveform"
+            case .cache: "internaldrive"
+            }
         }
-        .frame(width: 520, height: 520)
-        .scenePadding()
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if #available(macOS 26, *) {
+            VStack(spacing: 0) {
+                PodGlassTabs(
+                    tabs: Page.allCases,
+                    selection: $selection,
+                    title: \.rawValue,
+                    symbol: \.systemImage,
+                    accessibilityLabel: "Settings tabs"
+                )
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+                .background { PodChromeTint() }
+
+                Divider()
+
+                page(selection)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(width: 560, height: 560)
+        } else {
+            TabView(selection: $selection) {
+                ForEach(Page.allCases, id: \.self) { item in
+                    page(item)
+                        .tabItem { Label(item.rawValue, systemImage: item.systemImage) }
+                        .tag(item)
+                }
+            }
+            .frame(width: 520, height: 520)
+            .scenePadding()
+        }
+    }
+
+    @ViewBuilder
+    private func page(_ page: Page) -> some View {
+        switch page {
+        case .conversion: ConversionSettingsView()
+        case .cache: CacheSettingsView()
+        }
     }
 }
 
@@ -22,6 +68,7 @@ struct SettingsView: View {
 /// without a device attached.
 private struct ConversionSettingsView: View {
     @State private var profiles = DeviceProfileStore.shared
+    @State private var defaultCeiling = ConversionCeiling.current
     @State private var forgetting: DeviceProfile?
 
     private var libraryRoot: URL? {
@@ -32,29 +79,14 @@ private struct ConversionSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                ConversionCeilingPicker(
-                    subject: "the default quality",
-                    current: ConversionCeiling.current
-                ) { target in
-                    profiles.setCeiling(target, for: DeviceProfile.defaultKey, libraryRoot: libraryRoot)
-                    // Nothing is rescanned any more — which tracks convert is
-                    // decided at sync time now — but the cache just changed
-                    // shape, so size estimates are stale.
-                    NotificationCenter.default.post(name: CacheLocation.didChange, object: nil)
-                }
-
-                Text("Used when no iPod is connected, and as the starting point for an iPod My Pod hasn't seen before. Each iPod's own setting lives in the General tab while it's plugged in.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 16) {
+                qualitySection
 
                 if !profiles.devices.isEmpty {
-                    Divider()
                     knownDevices
                 }
             }
-            .padding(.vertical, 4)
+            .padding(24)
         }
         .confirmationDialog(
             "Forget \"\(forgetting?.displayName ?? "")\"?",
@@ -73,19 +105,41 @@ private struct ConversionSettingsView: View {
         }
     }
 
-    private var knownDevices: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("iPods My Pod knows")
-                .font(.headline)
+    private var qualitySection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PodBrowserHeading(title: "Default Conversion Quality", systemImage: "waveform")
+            Divider()
+            ConversionCeilingPicker(
+                subject: "the default quality",
+                current: defaultCeiling,
+                showsHeading: false
+            ) { target in
+                profiles.setCeiling(target, for: DeviceProfile.defaultKey, libraryRoot: libraryRoot)
+                defaultCeiling = ConversionCeiling.current
+                // The cache shape changed, so size estimates need refreshing.
+                NotificationCenter.default.post(name: CacheLocation.didChange, object: nil)
+            }
 
+            Text("Used when no iPod is connected, and as the starting point for an iPod My Pod hasn't seen before. Each iPod's own setting lives in the General tab while it's plugged in.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .podDetailCard()
+    }
+
+    private var knownDevices: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PodDetailHeading(title: "iPods My Pod knows", systemImage: "ipod")
             Text("Each keeps its own quality setting and its own list of ticked music, so a small iPod doesn't have to hold what a large one does.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             ForEach(profiles.devices) { device in
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    PodBrowserIcon(systemImage: "ipod")
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(device.displayName).fontWeight(.medium)
                         Text([device.modelName, device.ceiling.shortTitle]
                             .filter { !$0.isEmpty }
@@ -96,12 +150,16 @@ private struct ConversionSettingsView: View {
                     Spacer(minLength: 8)
                     Text(lastSeen(device.lastSeen))
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                     Button("Forget…") { forgetting = device }
+                        .podCapsuleButton()
+                        .controlSize(.small)
                 }
-                .padding(.vertical, 2)
+                .padding(8)
+                .podBrowserRow()
             }
         }
+        .podDetailCard()
     }
 
     private func lastSeen(_ date: Date) -> String {
@@ -128,12 +186,11 @@ private struct CacheSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
                 locationSection
-                Divider()
                 storedSection
             }
-            .padding(.vertical, 4)
+            .padding(24)
         }
         .task { await refresh() }
         .onChange(of: location) { _, new in
@@ -158,9 +215,9 @@ private struct CacheSettingsView: View {
     // MARK: - Where
 
     private var locationSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Where converted files are kept")
-                .font(.headline)
+        VStack(alignment: .leading, spacing: 12) {
+            PodBrowserHeading(title: "Where converted files are kept", systemImage: "folder")
+            Divider()
 
             Text("Music the iPod can't play — FLAC, OGG and the rest — is converted and kept so it's only ever encoded once.")
                 .font(.callout)
@@ -188,6 +245,7 @@ private struct CacheSettingsView: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
+        .podDetailCard()
     }
 
     private var rationale: String {
@@ -202,17 +260,16 @@ private struct CacheSettingsView: View {
     // MARK: - What's stored
 
     private var storedSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Stored converted files")
-                    .font(.headline)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                PodDetailHeading(title: "Stored converted files", systemImage: "internaldrive")
                 Spacer()
                 if scanning {
                     ProgressView().controlSize(.small)
                 } else {
                     Button("Recalculate") { Task { await refresh() } }
-                        .buttonStyle(.link)
-                        .font(.callout)
+                        .podCapsuleButton()
+                        .controlSize(.small)
                 }
             }
 
@@ -243,6 +300,7 @@ private struct CacheSettingsView: View {
                 byQualitySection(report)
             }
         }
+        .podDetailCard()
     }
 
     /// What each quality setting costs, and which iPods are keeping it alive.
@@ -290,6 +348,8 @@ private struct CacheSettingsView: View {
                         NotificationCenter.default.post(name: CacheLocation.didChange, object: nil)
                         Task { await refresh() }
                     }
+                    .podCapsuleButton()
+                    .controlSize(.small)
                 }
             }
         }
@@ -300,18 +360,18 @@ private struct CacheSettingsView: View {
         let bytes = report?.bytes(for: target)
         let count = target == .applicationSupport ? report?.appSupportFiles : report?.besideMusicFiles
 
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
+        HStack(spacing: 8) {
+            PodBrowserIcon(systemImage: target == .applicationSupport ? "internaldrive" : "folder")
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
                     Text(title).fontWeight(.medium)
                     if target == location {
                         Text("In use")
                             .font(.caption2)
                             .fontWeight(.medium)
-                            .padding(.horizontal, 5)
+                            .padding(.horizontal, 8)
                             .padding(.vertical, 1)
                             .background(Color.accentColor.opacity(0.18), in: Capsule())
-                            .foregroundStyle(Color.accentColor)
                     }
                 }
                 Text(detail)
@@ -337,9 +397,12 @@ private struct CacheSettingsView: View {
             }
 
             Button("Clear…") { confirming = target }
+                .podCapsuleButton()
+                .controlSize(.small)
                 .disabled((bytes ?? 0) == 0)
         }
-        .padding(.vertical, 2)
+        .padding(8)
+        .podBrowserRow(highlighted: target == location)
     }
 
     private var confirmTitle: String {
